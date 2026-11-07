@@ -1,0 +1,38 @@
+# Local planning and working notes
+plans/
+
+.agents/
+
+# Binaries & build artifacts
+bin/
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test artifacts & coverage
+*.out
+*.test
+coverage.txt
+
+# Local environment & secrets
+.env
+.env.local
+zesh.yaml
+*.pem
+*.key
+
+# Data & storage
+data/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Node / Web dependencies (when web/ is created)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*

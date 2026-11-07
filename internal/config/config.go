@@ -1,0 +1,257 @@
+package config
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+)
+
+type Environment string
+
+const (
+	EnvDevelopment Environment = "development"
+	EnvProduction  Environment = "production"
+	EnvTest        Environment = "test"
+)
+
+type Config struct {
+	App      AppConfig      `yaml:"app"`
+	Server   ServerConfig   `yaml:"server"`
+	Database DatabaseConfig `yaml:"database"`
+	Security SecurityConfig `yaml:"security"`
+	Sandbox  SandboxConfig  `yaml:"sandbox"`
+	Storage  StorageConfig  `yaml:"storage"`
+}
+
+type AppConfig struct {
+	Env      Environment `yaml:"env"`
+	LogLevel string      `yaml:"log_level"`
+}
+
+type ServerConfig struct {
+	Port            int           `yaml:"port"`
+	ReadTimeout     time.Duration `yaml:"read_timeout"`
+	WriteTimeout    time.Duration `yaml:"write_timeout"`
+	IdleTimeout     time.Duration `yaml:"idle_timeout"`
+	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
+}
+
+type DatabaseConfig struct {
+	URL             string        `yaml:"url"`
+	MaxConns        int32         `yaml:"max_conns"`
+	MinConns        int32         `yaml:"min_conns"`
+	MaxConnIdleTime time.Duration `yaml:"max_conn_idle_time"`
+}
+
+type SecurityConfig struct {
+	EncryptionKey []byte `yaml:"-"`
+	SessionSecret []byte `yaml:"-"`
+}
+
+type SandboxConfig struct {
+	DockerHost  string        `yaml:"docker_host"`
+	RunnerImage string        `yaml:"runner_image"`
+	Timeout     time.Duration `yaml:"timeout"`
+}
+
+type StorageConfig struct {
+	ArtifactsDir string `yaml:"artifacts_dir"`
+}
+
+func DefaultConfig() *Config {
+	return &Config{
+		App: AppConfig{
+			Env:      EnvDevelopment,
+			LogLevel: "info",
+		},
+		Server: ServerConfig{
+			Port:            8080,
+			ReadTimeout:     15 * time.Second,
+			WriteTimeout:    30 * time.Second,
+			IdleTimeout:     60 * time.Second,
+			ShutdownTimeout: 10 * time.Second,
+		},
+		Database: DatabaseConfig{
+			URL:             "postgres://zesh:zesh_dev@localhost:5432/zesh?sslmode=disable",
+			MaxConns:        25,
+			MinConns:        5,
+			MaxConnIdleTime: 5 * time.Minute,
+		},
+		Security: SecurityConfig{
+			EncryptionKey: []byte("dev-encryption-key-must-be-32-b!"),
+			SessionSecret: []byte("development-session-secret-change-in-prod-32b!"),
+		},
+		Sandbox: SandboxConfig{
+			DockerHost:  "",
+			RunnerImage: "zesh/runner-base:latest",
+			Timeout:     30 * time.Minute,
+		},
+		Storage: StorageConfig{
+			ArtifactsDir: "./data/artifacts",
+		},
+	}
+}
+
+func Load(configPath ...string) (*Config, error) {
+	cfg := DefaultConfig()
+
+	targetFile := "zesh.yaml"
+	if len(configPath) > 0 && configPath[0] != "" {
+		targetFile = configPath[0]
+	}
+
+	if _, err := os.Stat(targetFile); err == nil {
+		data, err := os.ReadFile(targetFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read config file %q: %w", targetFile, err)
+		}
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("failed to parse YAML config file %q: %w", targetFile, err)
+		}
+	}
+
+	if err := applyEnvOverrides(cfg); err != nil {
+		return nil, err
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+func applyEnvOverrides(cfg *Config) error {
+	if val := getEnv("ZESH_ENV", ""); val != "" {
+		cfg.App.Env = Environment(val)
+	}
+	if val := getEnv("LOG_LEVEL", ""); val != "" {
+		cfg.App.LogLevel = val
+	}
+
+	if val, ok := getEnvInt("PORT"); ok {
+		cfg.Server.Port = val
+	}
+
+	if val := getEnv("DATABASE_URL", ""); val != "" {
+		cfg.Database.URL = val
+	}
+	if val, ok := getEnvInt("DB_MAX_CONNS"); ok {
+		cfg.Database.MaxConns = int32(val)
+	}
+	if val, ok := getEnvInt("DB_MIN_CONNS"); ok {
+		cfg.Database.MinConns = int32(val)
+	}
+
+	if encHex := getEnv("ENCRYPTION_KEY", ""); encHex != "" {
+		decoded, err := hex.DecodeString(encHex)
+		if err != nil {
+			return fmt.Errorf("ENCRYPTION_KEY must be a valid 64-char hex string: %w", err)
+		}
+		cfg.Security.EncryptionKey = decoded
+	} else if cfg.App.Env == EnvProduction {
+		cfg.Security.EncryptionKey = nil
+	}
+
+	if secret := getEnv("SESSION_SECRET", ""); secret != "" {
+		cfg.Security.SessionSecret = []byte(secret)
+	} else if cfg.App.Env == EnvProduction {
+		cfg.Security.SessionSecret = nil
+	}
+
+	if val := getEnv("DOCKER_HOST", ""); val != "" {
+		cfg.Sandbox.DockerHost = val
+	}
+	if val := getEnv("SANDBOX_IMAGE", ""); val != "" {
+		cfg.Sandbox.RunnerImage = val
+	}
+	if val, ok := getEnvInt("SANDBOX_TIMEOUT_SECONDS"); ok {
+		cfg.Sandbox.Timeout = time.Duration(val) * time.Second
+	}
+
+	if val := getEnv("ARTIFACTS_DIR", ""); val != "" {
+		cfg.Storage.ArtifactsDir = val
+	}
+
+	return nil
+}
+
+func (c *Config) Validate() error {
+	switch c.App.Env {
+	case EnvDevelopment, EnvProduction, EnvTest:
+	default:
+		return fmt.Errorf("invalid app.env %q: must be development, production, or test", c.App.Env)
+	}
+
+	if c.Server.Port <= 0 || c.Server.Port > 65535 {
+		return fmt.Errorf("server.port must be between 1 and 65535, got %d", c.Server.Port)
+	}
+	if c.Server.ShutdownTimeout <= 0 {
+		return errors.New("server.shutdown_timeout must be greater than 0")
+	}
+
+	if c.Database.URL == "" {
+		return errors.New("database.url is required")
+	}
+	if c.Database.MaxConns <= 0 {
+		return errors.New("database.max_conns must be greater than 0")
+	}
+	if c.Database.MinConns < 0 || c.Database.MinConns > c.Database.MaxConns {
+		return errors.New("database.min_conns must be >= 0 and <= max_conns")
+	}
+
+	if len(c.Security.EncryptionKey) != 32 {
+		return fmt.Errorf("security.encryption_key must be exactly 32 bytes for AES-256-GCM, got %d", len(c.Security.EncryptionKey))
+	}
+	if len(c.Security.SessionSecret) < 32 {
+		return fmt.Errorf("security.session_secret must be at least 32 bytes, got %d", len(c.Security.SessionSecret))
+	}
+
+	if c.Sandbox.RunnerImage == "" {
+		return errors.New("sandbox.runner_image cannot be empty")
+	}
+	if c.Sandbox.Timeout <= 0 {
+		return errors.New("sandbox.timeout must be greater than 0")
+	}
+
+	if c.Storage.ArtifactsDir == "" {
+		return errors.New("storage.artifacts_dir cannot be empty")
+	}
+
+	return nil
+}
+
+func (c *AppConfig) SlogLevel() slog.Level {
+	switch c.LogLevel {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+func getEnv(key, defaultVal string) string {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		return val
+	}
+	return defaultVal
+}
+
+func getEnvInt(key string) (int, bool) {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		if parsed, err := strconv.Atoi(val); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
