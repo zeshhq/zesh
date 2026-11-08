@@ -32,6 +32,15 @@ This document establishes the architectural principles, package conventions, and
   - External dependencies (LLMs, Version Control, Docker Sandbox, Job Queue) must be abstracted behind Go interfaces.
   - Every interface must have a mock or test double implementation for deterministic unit testing without requiring external network access.
 
+- **Explicit Constructor Dependencies (No Premature Optionality):**
+  - If a subsystem requires a dependency to function (e.g., Server requiring DB for readiness and data operations), that dependency **must be an explicit, required parameter** in its constructor (e.g., `server.New(cfg.Server, database)`).
+  - Never use functional options (`WithDB`, `With...`) or builder patterns for mandatory subsystem dependencies. Functional options are reserved solely for genuinely optional runtime knobs.
+  - Eliminate defensive `if dep == nil` checks throughout runtime code. Enforce invariants at compile time via explicit constructor parameters and fail-fast assertions (`panic("server: database cannot be nil")`).
+
+- **Topological Bootstrapping Order in `main.go`:**
+  - In `main.go`, components must be initialized strictly in dependency order:
+    `Config` → `Logger` → `Core Persistence (db.New)` → `Dependent Subsystems (server.New, sandbox.New, etc.)` → `Spawning & Graceful Shutdown`.
+
 ---
 
 ## 2. Configuration & Data Modeling

@@ -11,16 +11,27 @@ import (
 	"github.com/zeshhq/zesh/internal/config"
 )
 
+// Pinger abstracts database connectivity checks for the server readiness probe.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 // Server wraps the standard library http.Server with domain lifecycle controls.
 type Server struct {
 	cfg        config.ServerConfig
+	db         Pinger
 	httpServer *http.Server
 }
 
-// New creates a new Server instance configured with the provided ServerConfig.
-func New(cfg config.ServerConfig) *Server {
+// New creates a new Server instance with required configuration and database pinger.
+func New(cfg config.ServerConfig, db Pinger) *Server {
+	if db == nil {
+		panic("server: database pinger cannot be nil")
+	}
+
 	s := &Server{
 		cfg: cfg,
+		db:  db,
 	}
 
 	s.httpServer = &http.Server{
@@ -58,4 +69,3 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) Handler() http.Handler {
 	return s.httpServer.Handler
 }
-

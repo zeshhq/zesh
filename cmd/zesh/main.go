@@ -2,20 +2,29 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/zeshhq/zesh/internal/config"
+	"github.com/zeshhq/zesh/internal/db"
 	"github.com/zeshhq/zesh/internal/server"
 )
 
 func main() {
+	if err := run(); err != nil {
+		slog.Error("fatal application error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("failed to load configuration", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("load config: %w", err)
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
@@ -29,7 +38,19 @@ func main() {
 		"sandbox_image", cfg.Sandbox.RunnerImage,
 	)
 
-	srv := server.New(cfg.Server)
+	dbCtx, cancelDB := context.WithTimeout(context.Background(), 10*time.Second)
+	database, err := db.New(dbCtx, cfg.Database)
+	cancelDB()
+	if err != nil {
+		return fmt.Errorf("initialize database: %w", err)
+	}
+	defer func() {
+		slog.Info("closing database connections...")
+		database.Close()
+		slog.Info("database closed")
+	}()
+
+	srv := server.New(cfg.Server, database)
 
 	serverErr := make(chan error, 1)
 	go func() {
@@ -43,17 +64,17 @@ func main() {
 
 	select {
 	case err := <-serverErr:
-		slog.Error("server fatal error", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("server failure: %w", err)
 	case sig := <-shutdownSignal:
 		slog.Info("received shutdown signal", "signal", sig.String())
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
-	defer cancel()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+	defer cancelShutdown()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		slog.Error("server shutdown error", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("server graceful shutdown: %w", err)
 	}
+
+	return nil
 }

@@ -1,4 +1,4 @@
-.PHONY: build run test test-cover compose-up compose-down compose-logs tidy clean
+.PHONY: build run test test-cover compose-up compose-down compose-logs tidy clean sqlc-generate
 
 # Default binary output
 BINARY=bin/zesh
@@ -32,6 +32,10 @@ compose-down:
 # View PostgreSQL logs
 compose-logs:
 	docker compose logs -f postgres
+
+# Generate sqlc type-safe Go queries
+sqlc-generate:
+	go run github.com/sqlc-dev/sqlc/cmd/sqlc generate
 
 # Format and tidy Go module dependencies
 tidy:
