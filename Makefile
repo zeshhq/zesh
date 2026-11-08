@@ -1,4 +1,4 @@
-.PHONY: build run test test-cover compose-up compose-down compose-logs tidy clean sqlc-generate
+.PHONY: build run test test-cover compose-up compose-down compose-logs tidy clean sqlc-generate runner-image
 
 # Default binary output
 BINARY=bin/zesh
@@ -36,6 +36,10 @@ compose-logs:
 # Generate sqlc type-safe Go queries
 sqlc-generate:
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc generate
+
+# Build the runner sandbox Docker image
+runner-image:
+	docker build -t zesh/runner-base:latest -f images/runner/Dockerfile .
 
 # Format and tidy Go module dependencies
 tidy:

@@ -11,6 +11,7 @@ import (
 
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
+	"github.com/zeshhq/zesh/internal/sandbox"
 	"github.com/zeshhq/zesh/internal/server"
 )
 
@@ -48,6 +49,14 @@ func run() error {
 		slog.Info("closing database connections...")
 		database.Close()
 		slog.Info("database closed")
+	}()
+
+	sandboxMgr, err := sandbox.New(cfg.Sandbox)
+	if err != nil {
+		return fmt.Errorf("initialize sandbox manager: %w", err)
+	}
+	defer func() {
+		_ = sandboxMgr.Close()
 	}()
 
 	srv := server.New(cfg.Server, database)
