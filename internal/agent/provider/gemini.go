@@ -1,0 +1,242 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+const geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+
+// GeminiProvider implements LLMProvider using the Google Gemini REST API with
+// native function calling support.
+type GeminiProvider struct {
+	apiKey  string
+	model   string
+	baseURL string
+	client  *http.Client
+}
+
+// Option allows configuring optional parameters for GeminiProvider.
+type Option func(*GeminiProvider)
+
+// WithBaseURL overrides the base URL (primarily used in tests with httptest.Server).
+func WithBaseURL(url string) Option {
+	return func(g *GeminiProvider) {
+		g.baseURL = url
+	}
+}
+
+// WithHTTPClient overrides the default HTTP client.
+func WithHTTPClient(client *http.Client) Option {
+	return func(g *GeminiProvider) {
+		g.client = client
+	}
+}
+
+// NewGemini creates a provider targeting the specified Gemini model.
+// apiKey must be a valid Gemini API key; model is e.g. "gemini-3.8-flash".
+func NewGemini(apiKey, model string, opts ...Option) *GeminiProvider {
+	if apiKey == "" {
+		panic("provider: gemini api key cannot be empty")
+	}
+	if model == "" {
+		model = "gemini-3.8-flash"
+	}
+	g := &GeminiProvider{
+		apiKey:  apiKey,
+		model:   model,
+		baseURL: geminiBaseURL,
+		client:  &http.Client{Timeout: 120 * time.Second},
+	}
+	for _, opt := range opts {
+		opt(g)
+	}
+	return g
+}
+
+func (g *GeminiProvider) Name() string { return "gemini" }
+
+func (g *GeminiProvider) Generate(ctx context.Context, req GenerateRequest) (*GenerateResponse, error) {
+	gemReq := g.buildRequest(req)
+
+	body, err := json.Marshal(gemReq)
+	if err != nil {
+		return nil, fmt.Errorf("marshal gemini request: %w", err)
+	}
+
+	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", g.baseURL, g.model, g.apiKey)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create gemini http request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	httpResp, err := g.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("gemini http call: %w", err)
+	}
+	defer httpResp.Body.Close()
+
+	respBody, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read gemini response body: %w", err)
+	}
+
+	if httpResp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("gemini api error (status %d): %s", httpResp.StatusCode, string(respBody))
+	}
+
+	return g.parseResponse(respBody)
+}
+
+// --- Gemini API request/response wire types ---
+
+type geminiRequest struct {
+	Contents         []geminiContent        `json:"contents"`
+	Tools            []geminiTool           `json:"tools,omitempty"`
+	SystemInstruct   *geminiContent         `json:"systemInstruction,omitempty"`
+	GenerationConfig *geminiGenerationConfig `json:"generationConfig,omitempty"`
+}
+
+type geminiGenerationConfig struct {
+	Temperature float64 `json:"temperature,omitempty"`
+}
+
+type geminiContent struct {
+	Role  string       `json:"role"`
+	Parts []geminiPart `json:"parts"`
+}
+
+type geminiPart struct {
+	Text             string                  `json:"text,omitempty"`
+	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
+	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
+}
+
+type geminiFunctionCall struct {
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args"`
+}
+
+type geminiFunctionResponse struct {
+	Name     string          `json:"name"`
+	Response json.RawMessage `json:"response"`
+}
+
+type geminiTool struct {
+	FunctionDeclarations []geminiFunctionDecl `json:"functionDeclarations"`
+}
+
+type geminiFunctionDecl struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+}
+
+type geminiResponse struct {
+	Candidates []geminiCandidate `json:"candidates"`
+}
+
+type geminiCandidate struct {
+	Content geminiContent `json:"content"`
+}
+
+func (g *GeminiProvider) buildRequest(req GenerateRequest) geminiRequest {
+	gemReq := geminiRequest{
+		GenerationConfig: &geminiGenerationConfig{Temperature: 0.0},
+	}
+
+	for _, msg := range req.Messages {
+		switch msg.Role {
+		case RoleSystem:
+			gemReq.SystemInstruct = &geminiContent{
+				Role:  "user",
+				Parts: []geminiPart{{Text: msg.Content}},
+			}
+
+		case RoleUser:
+			gemReq.Contents = append(gemReq.Contents, geminiContent{
+				Role:  "user",
+				Parts: []geminiPart{{Text: msg.Content}},
+			})
+
+		case RoleAssistant:
+			content := geminiContent{Role: "model"}
+			if msg.Content != "" {
+				content.Parts = append(content.Parts, geminiPart{Text: msg.Content})
+			}
+			for _, tc := range msg.ToolCalls {
+				content.Parts = append(content.Parts, geminiPart{
+					FunctionCall: &geminiFunctionCall{
+						Name: tc.Name,
+						Args: tc.Args,
+					},
+				})
+			}
+			gemReq.Contents = append(gemReq.Contents, content)
+
+		case RoleTool:
+			if msg.ToolResult != nil {
+				respJSON, _ := json.Marshal(map[string]string{"result": msg.ToolResult.Content})
+				gemReq.Contents = append(gemReq.Contents, geminiContent{
+					Role: "user",
+					Parts: []geminiPart{{
+						FunctionResponse: &geminiFunctionResponse{
+							Name:     msg.ToolResult.CallID,
+							Response: respJSON,
+						},
+					}},
+				})
+			}
+		}
+	}
+
+	if len(req.Tools) > 0 {
+		var decls []geminiFunctionDecl
+		for _, t := range req.Tools {
+			decls = append(decls, geminiFunctionDecl{
+				Name:        t.Name,
+				Description: t.Description,
+				Parameters:  t.Parameters,
+			})
+		}
+		gemReq.Tools = []geminiTool{{FunctionDeclarations: decls}}
+	}
+
+	return gemReq
+}
+
+func (g *GeminiProvider) parseResponse(body []byte) (*GenerateResponse, error) {
+	var gemResp geminiResponse
+	if err := json.Unmarshal(body, &gemResp); err != nil {
+		return nil, fmt.Errorf("unmarshal gemini response: %w", err)
+	}
+
+	if len(gemResp.Candidates) == 0 {
+		return nil, fmt.Errorf("gemini returned zero candidates")
+	}
+
+	resp := &GenerateResponse{}
+	candidate := gemResp.Candidates[0]
+
+	for _, part := range candidate.Content.Parts {
+		if part.Text != "" {
+			resp.Content += part.Text
+		}
+		if part.FunctionCall != nil {
+			resp.ToolCalls = append(resp.ToolCalls, ToolCall{
+				ID:   part.FunctionCall.Name,
+				Name: part.FunctionCall.Name,
+				Args: part.FunctionCall.Args,
+			})
+		}
+	}
+
+	return resp, nil
+}
+

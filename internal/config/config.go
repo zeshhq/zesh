@@ -27,6 +27,7 @@ type Config struct {
 	Security SecurityConfig `yaml:"security"`
 	Sandbox  SandboxConfig  `yaml:"sandbox"`
 	Storage  StorageConfig  `yaml:"storage"`
+	Agent    AgentConfig    `yaml:"agent"`
 }
 
 type AppConfig struct {
@@ -64,6 +65,14 @@ type StorageConfig struct {
 	ArtifactsDir string `yaml:"artifacts_dir"`
 }
 
+type AgentConfig struct {
+	Provider      string        `yaml:"provider"`
+	Model         string        `yaml:"model"`
+	APIKey        string        `yaml:"-"`
+	MaxIterations int           `yaml:"max_iterations"`
+	Timeout       time.Duration `yaml:"timeout"`
+}
+
 func DefaultConfig() *Config {
 	return &Config{
 		App: AppConfig{
@@ -94,6 +103,12 @@ func DefaultConfig() *Config {
 		},
 		Storage: StorageConfig{
 			ArtifactsDir: "./data/artifacts",
+		},
+		Agent: AgentConfig{
+			Provider:      "gemini",
+			Model:         "gemini-3.8-flash",
+			MaxIterations: 25,
+			Timeout:       15 * time.Minute,
 		},
 	}
 }
@@ -179,6 +194,22 @@ func applyEnvOverrides(cfg *Config) error {
 		cfg.Storage.ArtifactsDir = val
 	}
 
+	if val := getEnv("ZESH_AGENT_PROVIDER", ""); val != "" {
+		cfg.Agent.Provider = val
+	}
+	if val := getEnv("ZESH_AGENT_MODEL", ""); val != "" {
+		cfg.Agent.Model = val
+	}
+	if val := getEnv("ZESH_AGENT_API_KEY", ""); val != "" {
+		cfg.Agent.APIKey = val
+	}
+	if val, ok := getEnvInt("ZESH_AGENT_MAX_ITERATIONS"); ok {
+		cfg.Agent.MaxIterations = val
+	}
+	if val, ok := getEnvInt("ZESH_AGENT_TIMEOUT_SECONDS"); ok {
+		cfg.Agent.Timeout = time.Duration(val) * time.Second
+	}
+
 	return nil
 }
 
@@ -222,6 +253,19 @@ func (c *Config) Validate() error {
 
 	if c.Storage.ArtifactsDir == "" {
 		return errors.New("storage.artifacts_dir cannot be empty")
+	}
+
+	if c.Agent.Provider == "" {
+		return errors.New("agent.provider cannot be empty")
+	}
+	if c.Agent.Model == "" {
+		return errors.New("agent.model cannot be empty")
+	}
+	if c.Agent.MaxIterations <= 0 {
+		return errors.New("agent.max_iterations must be greater than 0")
+	}
+	if c.Agent.Timeout <= 0 {
+		return errors.New("agent.timeout must be greater than 0")
 	}
 
 	return nil

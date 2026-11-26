@@ -174,6 +174,34 @@ func TestConfig_ValidationFailures(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "empty agent provider",
+			modify: func(c *Config) {
+				c.Agent.Provider = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty agent model",
+			modify: func(c *Config) {
+				c.Agent.Model = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "zero agent max iterations",
+			modify: func(c *Config) {
+				c.Agent.MaxIterations = 0
+			},
+			wantErr: true,
+		},
+		{
+			name: "zero agent timeout",
+			modify: func(c *Config) {
+				c.Agent.Timeout = 0
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
