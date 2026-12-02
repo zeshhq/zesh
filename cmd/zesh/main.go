@@ -11,8 +11,13 @@ import (
 
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
+	"github.com/zeshhq/zesh/internal/integration/credential"
+	ghvcs "github.com/zeshhq/zesh/internal/integration/vcs/github"
+	"github.com/zeshhq/zesh/internal/queue"
 	"github.com/zeshhq/zesh/internal/sandbox"
+	"github.com/zeshhq/zesh/internal/security"
 	"github.com/zeshhq/zesh/internal/server"
+	"github.com/zeshhq/zesh/internal/workflow"
 )
 
 func main() {
@@ -37,6 +42,7 @@ func run() error {
 		"env", cfg.App.Env,
 		"port", cfg.Server.Port,
 		"sandbox_image", cfg.Sandbox.RunnerImage,
+		"queue_max_workers", cfg.Queue.MaxWorkers,
 	)
 
 	dbCtx, cancelDB := context.WithTimeout(context.Background(), 10*time.Second)
@@ -45,18 +51,48 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
-	defer func() {
-		slog.Info("closing database connections...")
-		database.Close()
-		slog.Info("database closed")
-	}()
+	defer database.Close()
 
 	sandboxMgr, err := sandbox.New(cfg.Sandbox)
 	if err != nil {
 		return fmt.Errorf("initialize sandbox manager: %w", err)
 	}
+	defer func() { _ = sandboxMgr.Close() }()
+
+	cipher, err := security.NewCipher(cfg.Security)
+	if err != nil {
+		return fmt.Errorf("initialize security cipher: %w", err)
+	}
+
+	credStore := credential.NewStore(database.Queries(), cipher)
+	vcsProvider := ghvcs.NewClient(credStore)
+	agentFactory := workflow.NewCredentialAgentFactory(cfg.Agent, credStore)
+	pipeline := workflow.NewPipeline(
+		database.Queries(),
+		sandboxMgr,
+		vcsProvider,
+		agentFactory,
+		cfg.Sandbox,
+		cfg.Agent,
+		cfg.Workflow,
+	)
+
+	queueCtx, cancelQueue := context.WithTimeout(context.Background(), 10*time.Second)
+	queueClient, err := queue.New(queueCtx, cfg.Queue, database.Pool(), pipeline)
+	cancelQueue()
+	if err != nil {
+		return fmt.Errorf("initialize job queue: %w", err)
+	}
+
+	if err := queueClient.Start(context.Background()); err != nil {
+		return fmt.Errorf("start job queue: %w", err)
+	}
 	defer func() {
-		_ = sandboxMgr.Close()
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), cfg.Queue.SoftStopTimeout+5*time.Second)
+		defer cancelStop()
+		if err := queueClient.Stop(stopCtx); err != nil {
+			slog.Error("queue graceful shutdown failed", "error", err)
+		}
 	}()
 
 	srv := server.New(cfg.Server, database)

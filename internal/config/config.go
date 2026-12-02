@@ -28,6 +28,8 @@ type Config struct {
 	Sandbox  SandboxConfig  `yaml:"sandbox"`
 	Storage  StorageConfig  `yaml:"storage"`
 	Agent    AgentConfig    `yaml:"agent"`
+	Queue    QueueConfig    `yaml:"queue"`
+	Workflow WorkflowConfig `yaml:"workflow"`
 }
 
 type AppConfig struct {
@@ -73,6 +75,18 @@ type AgentConfig struct {
 	Timeout       time.Duration `yaml:"timeout"`
 }
 
+type QueueConfig struct {
+	MaxWorkers      int           `yaml:"max_workers"`
+	JobTimeout      time.Duration `yaml:"job_timeout"`
+	SoftStopTimeout time.Duration `yaml:"soft_stop_timeout"`
+}
+
+type WorkflowConfig struct {
+	VerifyCommand  string        `yaml:"verify_command"`
+	DraftPR        bool          `yaml:"draft_pr"`
+	CleanupTimeout time.Duration `yaml:"cleanup_timeout"`
+}
+
 func DefaultConfig() *Config {
 	return &Config{
 		App: AppConfig{
@@ -109,6 +123,16 @@ func DefaultConfig() *Config {
 			Model:         "gemini-3.8-flash",
 			MaxIterations: 25,
 			Timeout:       15 * time.Minute,
+		},
+		Queue: QueueConfig{
+			MaxWorkers:      5,
+			JobTimeout:      45 * time.Minute,
+			SoftStopTimeout: 15 * time.Second,
+		},
+		Workflow: WorkflowConfig{
+			VerifyCommand:  "",
+			DraftPR:        true,
+			CleanupTimeout: 30 * time.Second,
 		},
 	}
 }
@@ -210,6 +234,26 @@ func applyEnvOverrides(cfg *Config) error {
 		cfg.Agent.Timeout = time.Duration(val) * time.Second
 	}
 
+	if val, ok := getEnvInt("ZESH_QUEUE_MAX_WORKERS"); ok {
+		cfg.Queue.MaxWorkers = val
+	}
+	if val, ok := getEnvInt("ZESH_QUEUE_JOB_TIMEOUT_SECONDS"); ok {
+		cfg.Queue.JobTimeout = time.Duration(val) * time.Second
+	}
+	if val, ok := getEnvInt("ZESH_QUEUE_SOFT_STOP_TIMEOUT_SECONDS"); ok {
+		cfg.Queue.SoftStopTimeout = time.Duration(val) * time.Second
+	}
+
+	if val := getEnv("ZESH_WORKFLOW_VERIFY_COMMAND", ""); val != "" {
+		cfg.Workflow.VerifyCommand = val
+	}
+	if val, ok := getEnvBool("ZESH_WORKFLOW_DRAFT_PR"); ok {
+		cfg.Workflow.DraftPR = val
+	}
+	if val, ok := getEnvInt("ZESH_WORKFLOW_CLEANUP_TIMEOUT_SECONDS"); ok {
+		cfg.Workflow.CleanupTimeout = time.Duration(val) * time.Second
+	}
+
 	return nil
 }
 
@@ -268,6 +312,20 @@ func (c *Config) Validate() error {
 		return errors.New("agent.timeout must be greater than 0")
 	}
 
+	if c.Queue.MaxWorkers <= 0 {
+		return errors.New("queue.max_workers must be greater than 0")
+	}
+	if c.Queue.JobTimeout <= 0 {
+		return errors.New("queue.job_timeout must be greater than 0")
+	}
+	if c.Queue.SoftStopTimeout <= 0 {
+		return errors.New("queue.soft_stop_timeout must be greater than 0")
+	}
+
+	if c.Workflow.CleanupTimeout <= 0 {
+		return errors.New("workflow.cleanup_timeout must be greater than 0")
+	}
+
 	return nil
 }
 
@@ -298,4 +356,13 @@ func getEnvInt(key string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func getEnvBool(key string) (bool, bool) {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		if parsed, err := strconv.ParseBool(val); err == nil {
+			return parsed, true
+		}
+	}
+	return false, false
 }

@@ -89,6 +89,15 @@ func (db *DB) Pool() *pgxpool.Pool {
 // If the callback returns an error, the transaction is rolled back. Otherwise,
 // the transaction commits.
 func (db *DB) WithTx(ctx context.Context, fn func(q gen.Querier) error) error {
+	return db.WithPgxTx(ctx, func(_ pgx.Tx, q gen.Querier) error {
+		return fn(q)
+	})
+}
+
+// WithPgxTx executes the provided callback within a pgx transaction, exposing both
+// the underlying pgx.Tx (for transactional River job insertion) and a transaction-scoped
+// sqlc Querier.
+func (db *DB) WithPgxTx(ctx context.Context, fn func(tx pgx.Tx, q gen.Querier) error) error {
 	tx, err := db.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
@@ -99,7 +108,7 @@ func (db *DB) WithTx(ctx context.Context, fn func(q gen.Querier) error) error {
 	}()
 
 	q := db.queries.WithTx(tx)
-	if err := fn(q); err != nil {
+	if err := fn(tx, q); err != nil {
 		return err
 	}
 
@@ -109,4 +118,3 @@ func (db *DB) WithTx(ctx context.Context, fn func(q gen.Querier) error) error {
 
 	return nil
 }
-

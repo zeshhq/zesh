@@ -27,3 +27,13 @@ sandbox:
 storage:
   artifacts_dir: ./data/artifacts
 
+queue:
+  max_workers: 5
+  job_timeout: 45m
+  soft_stop_timeout: 15s
+
+workflow:
+  verify_command: ""
+  draft_pr: true
+  cleanup_timeout: 30s
+
