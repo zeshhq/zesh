@@ -21,14 +21,29 @@ const (
 	RunStatusMaxIterationsExceeded RunStatus = "max_iterations_exceeded"
 )
 
+// ToolCallRecord captures an individual tool execution and its timing within an iteration.
+type ToolCallRecord struct {
+	Name       string `json:"name"`
+	Args       string `json:"args,omitempty"`
+	Output     string `json:"output,omitempty"`
+	IsError    bool   `json:"is_error,omitempty"`
+	DurationMs int64  `json:"duration_ms"`
+}
+
 // StepRecord captures one complete think→act→observe cycle for post-run analysis.
 type StepRecord struct {
-	Iteration  int           `json:"iteration"`
-	Thought    string        `json:"thought,omitempty"`
-	ToolName   string        `json:"tool_name,omitempty"`
-	ToolArgs   string        `json:"tool_args,omitempty"`
-	ToolOutput string        `json:"tool_output,omitempty"`
-	Duration   time.Duration `json:"duration"`
+	Iteration      int              `json:"iteration"`
+	Thought        string           `json:"thought,omitempty"`
+	ToolName       string           `json:"tool_name,omitempty"`
+	ToolArgs       string           `json:"tool_args,omitempty"`
+	ToolOutput     string           `json:"tool_output,omitempty"`
+	ToolCalls      []ToolCallRecord `json:"tool_calls,omitempty"`
+	LLMDuration    time.Duration    `json:"-"`
+	ToolDuration   time.Duration    `json:"-"`
+	LLMDurationMs  int64            `json:"llm_duration_ms"`
+	ToolDurationMs int64            `json:"tool_duration_ms"`
+	DurationMs     int64            `json:"duration_ms"`
+	Duration       time.Duration    `json:"duration"`
 }
 
 // RunRequest defines the inputs for a single agent execution.
@@ -119,12 +134,20 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) *RunResult {
 			"history_len", len(history),
 		)
 
+		llmStart := time.Now()
 		resp, err := e.provider.Generate(ctx, provider.GenerateRequest{
 			Messages: history,
 			Tools:    toolDefs,
 			Model:    e.cfg.Model,
 		})
+		llmDur := time.Since(llmStart)
 		if err != nil {
+			slog.Warn("agent iteration failed",
+				"task_id", req.TaskID,
+				"iteration", i,
+				"llm_duration_ms", llmDur.Milliseconds(),
+				"error", err,
+			)
 			e.emit(req.EventListener, Event{
 				Type:      EventFailed,
 				Iteration: i,
@@ -140,7 +163,11 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) *RunResult {
 			}
 		}
 
-		step := StepRecord{Iteration: i}
+		step := StepRecord{
+			Iteration:     i,
+			LLMDuration:   llmDur,
+			LLMDurationMs: llmDur.Milliseconds(),
+		}
 
 		if resp.Content != "" {
 			step.Thought = resp.Content
@@ -155,7 +182,17 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) *RunResult {
 		// No tool calls means the model has concluded its task.
 		if len(resp.ToolCalls) == 0 {
 			step.Duration = time.Since(iterStart)
+			step.DurationMs = step.Duration.Milliseconds()
 			steps = append(steps, step)
+
+			slog.Info("agent iteration completed",
+				"task_id", req.TaskID,
+				"iteration", i,
+				"llm_duration_ms", step.LLMDurationMs,
+				"tool_duration_ms", 0,
+				"duration_ms", step.DurationMs,
+				"tool_count", 0,
+			)
 
 			e.emit(req.EventListener, Event{
 				Type:        EventCompleted,
@@ -182,9 +219,12 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) *RunResult {
 		history = append(history, assistantMsg)
 
 		// Execute each tool call and feed results back.
+		toolStart := time.Now()
+		toolNames := make([]string, 0, len(resp.ToolCalls))
 		for _, tc := range resp.ToolCalls {
 			step.ToolName = tc.Name
 			step.ToolArgs = string(tc.Args)
+			toolNames = append(toolNames, tc.Name)
 
 			e.emit(req.EventListener, Event{
 				Type:      EventToolCall,
@@ -194,9 +234,18 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) *RunResult {
 				ToolArgs:  string(tc.Args),
 			})
 
+			callStart := time.Now()
 			result := e.tools.Execute(ctx, req.Sandbox, tc.Name, tc.Args)
+			callDur := time.Since(callStart)
 
 			step.ToolOutput = result.Output
+			step.ToolCalls = append(step.ToolCalls, ToolCallRecord{
+				Name:       tc.Name,
+				Args:       string(tc.Args),
+				Output:     result.Output,
+				IsError:    result.IsError,
+				DurationMs: callDur.Milliseconds(),
+			})
 
 			e.emit(req.EventListener, Event{
 				Type:        EventToolResult,
@@ -217,8 +266,21 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) *RunResult {
 			})
 		}
 
+		step.ToolDuration = time.Since(toolStart)
+		step.ToolDurationMs = step.ToolDuration.Milliseconds()
 		step.Duration = time.Since(iterStart)
+		step.DurationMs = step.Duration.Milliseconds()
 		steps = append(steps, step)
+
+		slog.Info("agent iteration completed",
+			"task_id", req.TaskID,
+			"iteration", i,
+			"llm_duration_ms", step.LLMDurationMs,
+			"tool_duration_ms", step.ToolDurationMs,
+			"duration_ms", step.DurationMs,
+			"tool_count", len(toolNames),
+			"tools", toolNames,
+		)
 	}
 
 	e.emit(req.EventListener, Event{

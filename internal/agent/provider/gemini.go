@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -15,10 +16,12 @@ const geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 // GeminiProvider implements LLMProvider using the Google Gemini REST API with
 // native function calling support.
 type GeminiProvider struct {
-	apiKey  string
-	model   string
-	baseURL string
-	client  *http.Client
+	apiKey         string
+	model          string
+	baseURL        string
+	thinkingLevel  string
+	thinkingBudget *int
+	client         *http.Client
 }
 
 // Option allows configuring optional parameters for GeminiProvider.
@@ -35,6 +38,21 @@ func WithBaseURL(url string) Option {
 func WithHTTPClient(client *http.Client) Option {
 	return func(g *GeminiProvider) {
 		g.client = client
+	}
+}
+
+// WithThinkingLevel configures Gemini 3+ reasoning depth (e.g. "minimal", "low", "medium", "high").
+func WithThinkingLevel(level string) Option {
+	return func(g *GeminiProvider) {
+		g.thinkingLevel = strings.TrimSpace(level)
+	}
+}
+
+// WithThinkingBudget configures Gemini 2.5 token-based thinking budget (e.g. 0 to disable, -1 for dynamic).
+func WithThinkingBudget(budget int) Option {
+	return func(g *GeminiProvider) {
+		b := budget
+		g.thinkingBudget = &b
 	}
 }
 
@@ -104,7 +122,13 @@ type geminiRequest struct {
 }
 
 type geminiGenerationConfig struct {
-	Temperature float64 `json:"temperature,omitempty"`
+	Temperature    *float64              `json:"temperature,omitempty"`
+	ThinkingConfig *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+type geminiThinkingConfig struct {
+	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	ThinkingBudget *int   `json:"thinkingBudget,omitempty"`
 }
 
 type geminiContent struct {
@@ -147,8 +171,16 @@ type geminiCandidate struct {
 }
 
 func (g *GeminiProvider) buildRequest(req GenerateRequest) geminiRequest {
+	temp := 0.0
+	genCfg := &geminiGenerationConfig{
+		Temperature: &temp,
+	}
+	if thinkingCfg := g.buildThinkingConfig(); thinkingCfg != nil {
+		genCfg.ThinkingConfig = thinkingCfg
+	}
+
 	gemReq := geminiRequest{
-		GenerationConfig: &geminiGenerationConfig{Temperature: 0.0},
+		GenerationConfig: genCfg,
 	}
 
 	for _, msg := range req.Messages {
@@ -238,5 +270,21 @@ func (g *GeminiProvider) parseResponse(body []byte) (*GenerateResponse, error) {
 	}
 
 	return resp, nil
+}
+
+func (g *GeminiProvider) buildThinkingConfig() *geminiThinkingConfig {
+	if g.thinkingBudget != nil {
+		budget := *g.thinkingBudget
+		return &geminiThinkingConfig{ThinkingBudget: &budget}
+	}
+	if g.thinkingLevel != "" && supportsThinkingLevel(g.model) {
+		return &geminiThinkingConfig{ThinkingLevel: strings.ToUpper(g.thinkingLevel)}
+	}
+	return nil
+}
+
+func supportsThinkingLevel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return !strings.HasPrefix(m, "gemini-1.") && !strings.HasPrefix(m, "gemini-2.")
 }
 

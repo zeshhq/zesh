@@ -380,6 +380,32 @@ func TestPipeline_Execute_HappyPathWithVerification(t *testing.T) {
 		t.Fatal("expected agent events to be forwarded to listener")
 	}
 
+	runAgentStep, ok := h.stepByID(StepRunAgent)
+	if !ok {
+		t.Fatalf("missing %s step", StepRunAgent)
+	}
+	var agentOut struct {
+		Iterations int `json:"iterations"`
+		Steps      []struct {
+			Iteration      int   `json:"iteration"`
+			LLMDurationMs  int64 `json:"llm_duration_ms"`
+			ToolDurationMs int64 `json:"tool_duration_ms"`
+			DurationMs     int64 `json:"duration_ms"`
+			ToolCalls      []struct {
+				Name string `json:"name"`
+			} `json:"tool_calls"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(runAgentStep.Output, &agentOut); err != nil {
+		t.Fatalf("unmarshal run_agent output: %v", err)
+	}
+	if len(agentOut.Steps) != 2 {
+		t.Fatalf("expected 2 persisted agent steps, got %d (%s)", len(agentOut.Steps), string(runAgentStep.Output))
+	}
+	if len(agentOut.Steps[0].ToolCalls) != 1 || agentOut.Steps[0].ToolCalls[0].Name != "file_list" {
+		t.Fatalf("expected persisted tool_calls on step 1, got %+v", agentOut.Steps[0].ToolCalls)
+	}
+
 	expectedSteps := []string{
 		StepCreateBox,
 		StepCheckoutCode,

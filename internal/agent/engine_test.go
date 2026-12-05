@@ -362,3 +362,48 @@ func TestEngine_EventListenerNil(t *testing.T) {
 	}
 }
 
+func TestEngine_RecordsStepTimingsAndToolCalls(t *testing.T) {
+	sb := sandbox.NewMockSandbox("test")
+	_ = sb.Start(context.Background())
+
+	mock := provider.NewMock([]provider.MockStep{
+		{
+			Content: "Inspecting and reading.",
+			ToolCalls: []provider.ToolCall{
+				{ID: "c1", Name: "file_list", Args: json.RawMessage(`{}`)},
+				{ID: "c2", Name: "file_read", Args: json.RawMessage(`{"path":"missing.txt"}`)},
+			},
+		},
+		{Content: "Finished."},
+	})
+
+	engine := agent.NewEngine(mock, tool.NewRegistry(), defaultAgentConfig())
+	result := engine.Run(context.Background(), agent.RunRequest{
+		TaskID:    "test-timings",
+		Objective: "inspect",
+		Sandbox:   sb,
+	})
+
+	if result.Status != agent.RunStatusSucceeded {
+		t.Fatalf("expected succeeded, got %s", result.Status)
+	}
+	if len(result.Steps) != 2 {
+		t.Fatalf("expected 2 steps, got %d", len(result.Steps))
+	}
+
+	step1 := result.Steps[0]
+	if len(step1.ToolCalls) != 2 {
+		t.Fatalf("expected 2 tool calls recorded on step 1, got %d", len(step1.ToolCalls))
+	}
+	if step1.ToolCalls[0].Name != "file_list" || step1.ToolCalls[1].Name != "file_read" {
+		t.Fatalf("unexpected tool call names: %+v", step1.ToolCalls)
+	}
+	if !step1.ToolCalls[1].IsError {
+		t.Errorf("expected second tool call to record IsError=true")
+	}
+	if step1.Duration < step1.LLMDuration+step1.ToolDuration {
+		t.Errorf("expected total step duration >= llm + tool duration, got total=%v llm=%v tool=%v",
+			step1.Duration, step1.LLMDuration, step1.ToolDuration)
+	}
+}
+
