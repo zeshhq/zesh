@@ -79,4 +79,14 @@ func TestOrganizationHandler_GetSettings_ExcludesSecrets(t *testing.T) {
 	if bytes.Contains(rr.Body.Bytes(), []byte("super-secret")) {
 		t.Fatal("settings response leaked secret material")
 	}
+
+	var resp struct {
+		Settings map[string]any `json:"settings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode settings response: %v", err)
+	}
+	if resp.Settings["agent_api_key_configured"] != true {
+		t.Fatalf("expected agent_api_key_configured=true, got %v", resp.Settings["agent_api_key_configured"])
+	}
 }

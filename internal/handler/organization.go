@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/zeshhq/zesh/internal/auth"
 	"github.com/zeshhq/zesh/internal/config"
@@ -125,9 +126,10 @@ func (h *OrganizationHandler) GetSettings(w http.ResponseWriter, _ *http.Request
 			"agent_max_iterations":    h.cfg.Agent.MaxIterations,
 			"sandbox_runner_image":    h.cfg.Sandbox.RunnerImage,
 			"workflow_verify_command": h.cfg.Workflow.VerifyCommand,
-			"workflow_draft_pr":       h.cfg.Workflow.DraftPR,
-			"github_oauth_configured": h.cfg.Auth.GitHubClientID != "" && h.cfg.Auth.GitHubClientSecret != "",
-			"dev_auth_enabled":        h.cfg.Auth.DevAuthEnabled && h.cfg.App.Env != config.EnvProduction,
+			"workflow_draft_pr":        h.cfg.Workflow.DraftPR,
+			"agent_api_key_configured": strings.TrimSpace(h.cfg.Agent.APIKey) != "",
+			"github_oauth_configured":  h.cfg.Auth.GitHubClientID != "" && h.cfg.Auth.GitHubClientSecret != "",
+			"dev_auth_enabled":         h.cfg.Auth.DevAuthEnabled && h.cfg.App.Env != config.EnvProduction,
 		},
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/zeshhq/zesh/internal/auth"
+	"github.com/zeshhq/zesh/web"
 )
 
 func (s *Server) routes() http.Handler {
@@ -14,6 +15,7 @@ func (s *Server) routes() http.Handler {
 
 	api := NewRouteGroup(mux, "/api/v1")
 
+	api.HandleFunc("GET /auth/providers", s.authH.HandleProviders)
 	api.HandleFunc("GET /auth/github/login", s.authH.HandleGitHubLogin)
 	api.HandleFunc("GET /auth/github/callback", s.authH.HandleGitHubCallback)
 	api.HandleFunc("POST /auth/dev/login", s.authH.HandleDevLogin)
@@ -41,6 +43,12 @@ func (s *Server) routes() http.Handler {
 	admin.HandleFunc("GET /settings", s.orgH.GetSettings)
 
 	authed.HandleFunc("PATCH /users/{id}/role", s.orgH.UpdateUserRole, s.authMW.RequireRole(auth.RoleOwner))
+
+	distFS, err := web.DistFS()
+	if err != nil {
+		panic("server: failed to load embedded web bundle: " + err.Error())
+	}
+	mux.Handle("/", newSPAHandler(distFS))
 
 	return Recoverer(RequestLogger(CORS(s.cfg.AllowedOrigins)(mux)))
 }

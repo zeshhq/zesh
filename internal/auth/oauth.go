@@ -319,6 +319,16 @@ func (h *Handler) HandleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSONUser(w, http.StatusOK, user)
 }
 
+// HandleProviders reports which authentication methods are enabled on this instance.
+func (h *Handler) HandleProviders(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]bool{
+		"github_oauth_configured": h.github.Configured(),
+		"dev_auth_enabled":        h.appEnv != config.EnvProduction && h.cfg.DevAuthEnabled,
+	})
+}
+
 func (h *Handler) upsertUser(ctx context.Context, githubID, login, email, requestedRole string) (gen.User, error) {
 	var emailText pgtype.Text
 	if email != "" {
