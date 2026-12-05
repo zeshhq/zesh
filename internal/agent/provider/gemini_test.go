@@ -327,6 +327,130 @@ func TestGeminiProvider_LiveIntegration(t *testing.T) {
 	}
 }
 
+func TestGeminiProvider_ThoughtSignatureRoundTripAndParallelTools(t *testing.T) {
+	var requests [][]byte
+	callCount := 0
+
+	mockClient := newTestHTTPClient(func(r *http.Request) (*http.Response, error) {
+		bodyBytes, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+		requests = append(requests, bodyBytes)
+		callCount++
+
+		var respBody string
+		if callCount == 1 {
+			respBody = `{
+				"candidates": [{
+					"content": {
+						"role": "model",
+						"parts": [
+							{"text": "internal scratchpad", "thought": true},
+							{"text": "Listing repository files"},
+							{
+								"functionCall": {"name": "file_list", "args": {"path": "."}},
+								"thoughtSignature": "sig-abc-123"
+							},
+							{
+								"functionCall": {"name": "file_read", "args": {"path": "README.md"}}
+							}
+						]
+					}
+				}]
+			}`
+		} else {
+			respBody = `{
+				"candidates": [{
+					"content": {
+						"role": "model",
+						"parts": [{"text": "Done inspecting."}]
+					}
+				}]
+			}`
+		}
+
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(respBody)),
+		}, nil
+	})
+
+	p := provider.NewGemini("test-key", "gemini-3.8-flash", provider.WithHTTPClient(mockClient))
+
+	firstResp, err := p.Generate(context.Background(), provider.GenerateRequest{
+		Messages: []provider.Message{
+			{Role: provider.RoleUser, Content: "Inspect the repo"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("first generate failed: %v", err)
+	}
+
+	if firstResp.Content != "Listing repository files" {
+		t.Fatalf("expected non-thought text only, got %q", firstResp.Content)
+	}
+	if len(firstResp.ToolCalls) != 2 {
+		t.Fatalf("expected 2 tool calls, got %d", len(firstResp.ToolCalls))
+	}
+	if firstResp.ToolCalls[0].ID == "" || firstResp.ToolCalls[0].ID == firstResp.ToolCalls[1].ID {
+		t.Fatalf("expected unique call IDs, got %+v", firstResp.ToolCalls)
+	}
+
+	secondResp, err := p.Generate(context.Background(), provider.GenerateRequest{
+		Messages: []provider.Message{
+			{Role: provider.RoleUser, Content: "Inspect the repo"},
+			{
+				Role:      provider.RoleAssistant,
+				Content:   firstResp.Content,
+				ToolCalls: firstResp.ToolCalls,
+			},
+			{
+				Role:       provider.RoleTool,
+				ToolResult: &provider.ToolResult{CallID: firstResp.ToolCalls[0].ID, Content: "README.md"},
+			},
+			{
+				Role:       provider.RoleTool,
+				ToolResult: &provider.ToolResult{CallID: firstResp.ToolCalls[1].ID, Content: "# Zesh"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("second generate failed: %v", err)
+	}
+	if secondResp.Content != "Done inspecting." {
+		t.Fatalf("unexpected second response content: %q", secondResp.Content)
+	}
+
+	var secondPayload struct {
+		Contents []struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				ThoughtSignature string         `json:"thoughtSignature"`
+				FunctionCall     map[string]any `json:"functionCall"`
+				FunctionResponse struct {
+					Name string `json:"name"`
+				} `json:"functionResponse"`
+			} `json:"parts"`
+		} `json:"contents"`
+	}
+	if err := json.Unmarshal(requests[1], &secondPayload); err != nil {
+		t.Fatalf("unmarshal second payload: %v", err)
+	}
+	if len(secondPayload.Contents) != 3 {
+		t.Fatalf("expected 3 grouped contents (user, model, grouped tool responses), got %d", len(secondPayload.Contents))
+	}
+	modelParts := secondPayload.Contents[1].Parts
+	if len(modelParts) != 3 || modelParts[1].ThoughtSignature != "sig-abc-123" || modelParts[2].ThoughtSignature != "" {
+		t.Fatalf("expected replayed thoughtSignature on first functionCall part only, got %+v", modelParts)
+	}
+	toolParts := secondPayload.Contents[2].Parts
+	if len(toolParts) != 2 || toolParts[0].FunctionResponse.Name != "file_list" || toolParts[1].FunctionResponse.Name != "file_read" {
+		t.Fatalf("expected 2 grouped functionResponse parts with original function names, got %+v", toolParts)
+	}
+}
+
 func TestGeminiProvider_GenerationAndThinkingConfig(t *testing.T) {
 	tests := []struct {
 		name           string
