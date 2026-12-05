@@ -5,7 +5,9 @@ plans/
 
 # Binaries & build artifacts
 bin/
-dist/
+/dist/
+web/dist/*
+!web/dist/.gitkeep
 *.exe
 *.exe~
 *.dll

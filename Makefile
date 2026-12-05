@@ -1,15 +1,29 @@
-.PHONY: build run test test-cover compose-up compose-down compose-logs tidy clean sqlc-generate runner-image
+.PHONY: build web-install web-build run dev test test-cover compose-up compose-down compose-logs tidy clean sqlc-generate runner-image
 
 # Default binary output
 BINARY=bin/zesh
 
-# Build the unified zesh binary
-build:
+# Install frontend dependencies
+web-install:
+	cd web && npm ci
+
+# Build frontend static bundle for go:embed
+web-build:
+	cd web && npm run build
+
+# Build the unified zesh binary (frontend + Go backend)
+build: web-build
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/zesh
 
 # Run the platform locally
 run:
+	go run ./cmd/zesh
+
+# Run Vite dev server + Go API server concurrently for frontend development
+dev:
+	@trap 'kill 0' EXIT; \
+	(cd web && npm run dev) & \
 	go run ./cmd/zesh
 
 # Run all unit tests

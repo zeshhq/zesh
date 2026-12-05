@@ -303,4 +303,18 @@ func TestEndToEnd_AuthAndTaskCreationFlow(t *testing.T) {
 	if createRR.Code != http.StatusCreated {
 		t.Fatalf("expected 201 Created, got %d: %s", createRR.Code, createRR.Body.String())
 	}
+
+	// Auth providers endpoint returns capabilities without requiring a session cookie.
+	provRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(provRR, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	if provRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /api/v1/auth/providers, got %d", provRR.Code)
+	}
+
+	// Embedded SPA root serves index.html once web-build has run.
+	spaRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(spaRR, httptest.NewRequest(http.MethodGet, "/", nil))
+	if spaRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /, got %d: %s", spaRR.Code, spaRR.Body.String())
+	}
 }
