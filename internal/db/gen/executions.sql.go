@@ -12,6 +12,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelExecution = `-- name: CancelExecution :one
+UPDATE executions
+SET
+    status = 'cancelled',
+    finished_at = now(),
+    error_message = COALESCE($2, error_message),
+    updated_at = now()
+WHERE id = $1 AND status IN ('pending', 'running')
+RETURNING id, task_id, workflow_id, status, current_step, pr_url, sandbox_id, result_summary, error_message, started_at, finished_at, created_at, updated_at
+`
+
+type CancelExecutionParams struct {
+	ID           uuid.UUID   `json:"id"`
+	ErrorMessage pgtype.Text `json:"error_message"`
+}
+
+func (q *Queries) CancelExecution(ctx context.Context, arg CancelExecutionParams) (Execution, error) {
+	row := q.db.QueryRow(ctx, cancelExecution, arg.ID, arg.ErrorMessage)
+	var i Execution
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.WorkflowID,
+		&i.Status,
+		&i.CurrentStep,
+		&i.PrUrl,
+		&i.SandboxID,
+		&i.ResultSummary,
+		&i.ErrorMessage,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const completeExecution = `-- name: CompleteExecution :one
 UPDATE executions
 SET
@@ -122,6 +159,51 @@ func (q *Queries) GetExecutionByID(ctx context.Context, id uuid.UUID) (Execution
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const listExecutions = `-- name: ListExecutions :many
+SELECT id, task_id, workflow_id, status, current_step, pr_url, sandbox_id, result_summary, error_message, started_at, finished_at, created_at, updated_at FROM executions
+ORDER BY created_at DESC
+LIMIT $1 OFFSET $2
+`
+
+type ListExecutionsParams struct {
+	Limit  int32 `json:"limit"`
+	Offset int32 `json:"offset"`
+}
+
+func (q *Queries) ListExecutions(ctx context.Context, arg ListExecutionsParams) ([]Execution, error) {
+	rows, err := q.db.Query(ctx, listExecutions, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Execution{}
+	for rows.Next() {
+		var i Execution
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.WorkflowID,
+			&i.Status,
+			&i.CurrentStep,
+			&i.PrUrl,
+			&i.SandboxID,
+			&i.ResultSummary,
+			&i.ErrorMessage,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listExecutionsByTask = `-- name: ListExecutionsByTask :many

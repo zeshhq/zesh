@@ -18,6 +18,19 @@ import (
 	"github.com/zeshhq/zesh/internal/sandbox"
 )
 
+// Event represents a lifecycle or agent event emitted during pipeline execution.
+type Event struct {
+	ExecutionID uuid.UUID `json:"execution_id"`
+	Type        string    `json:"type"`
+	StepID      string    `json:"step_id,omitempty"`
+	Status      string    `json:"status,omitempty"`
+	Timestamp   time.Time `json:"timestamp"`
+	Data        any       `json:"data,omitempty"`
+}
+
+// PipelineEventListener receives live pipeline and agent events scoped to an execution.
+type PipelineEventListener func(Event)
+
 // Option configures optional runtime behavior on Pipeline.
 type Option func(*Pipeline)
 
@@ -28,19 +41,37 @@ func WithEventListener(listener agent.EventListener) Option {
 	}
 }
 
+// WithPipelineEventListener attaches an optional listener for all pipeline step,
+// execution lifecycle, and agent events.
+func WithPipelineEventListener(listener PipelineEventListener) Option {
+	return func(p *Pipeline) {
+		p.pipelineSink = listener
+	}
+}
+
+// WithCancelRegistry attaches an optional registry so active executions can be
+// cancelled on demand from API handlers.
+func WithCancelRegistry(reg *CancelRegistry) Option {
+	return func(p *Pipeline) {
+		p.cancels = reg
+	}
+}
+
 // Pipeline orchestrates the sequential code-to-PR execution stages with
 // PostgreSQL step checkpointing and guaranteed sandbox teardown.
 type Pipeline struct {
-	queries     gen.Querier
-	sandboxes   sandbox.Manager
-	vcs         vcs.Provider
-	agents      AgentFactory
-	sandboxCfg  config.SandboxConfig
-	agentCfg    config.AgentConfig
-	workflowCfg config.WorkflowConfig
-	eventSink   agent.EventListener
-	mainActions []Action
-	cleanup     Action
+	queries      gen.Querier
+	sandboxes    sandbox.Manager
+	vcs          vcs.Provider
+	agents       AgentFactory
+	sandboxCfg   config.SandboxConfig
+	agentCfg     config.AgentConfig
+	workflowCfg  config.WorkflowConfig
+	eventSink    agent.EventListener
+	pipelineSink PipelineEventListener
+	cancels      *CancelRegistry
+	mainActions  []Action
+	cleanup      Action
 }
 
 // NewPipeline constructs a Pipeline with all required subsystem dependencies.
@@ -86,7 +117,7 @@ func NewPipeline(
 	p.mainActions = []Action{
 		&createBoxAction{queries: queries, sandboxes: sandboxes, cfg: sandboxCfg},
 		&checkoutAction{vcs: vcsProvider},
-		&runAgentAction{factory: agentFactory, timeout: agentCfg.Timeout, eventSink: p.eventSink},
+		&runAgentAction{factory: agentFactory, timeout: agentCfg.Timeout, eventSink: p.eventSink, pipelineSink: p.pipelineSink},
 		&verifyAction{command: workflowCfg.VerifyCommand},
 		&deliverPRAction{vcs: vcsProvider, draftPR: workflowCfg.DraftPR},
 	}
@@ -117,6 +148,16 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 		return fmt.Errorf("load task %s for execution %s: %w", exec.TaskID, executionID, err)
 	}
 
+	if p.cancels != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		p.cancels.Register(exec.ID, cancel)
+		defer func() {
+			p.cancels.Unregister(exec.ID)
+			cancel()
+		}()
+	}
+
 	if _, err := p.queries.StartExecution(ctx, exec.ID); err != nil {
 		return fmt.Errorf("mark execution running: %w", err)
 	}
@@ -126,6 +167,16 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 	}); err != nil {
 		return fmt.Errorf("mark task running: %w", err)
 	}
+
+	p.emitPipelineEvent(Event{
+		ExecutionID: exec.ID,
+		Type:        "execution.started",
+		Status:      StatusRunning,
+		Data: map[string]any{
+			"task_id":     task.ID,
+			"workflow_id": exec.WorkflowID,
+		},
+	})
 
 	stepsByID, err := p.ensureSteps(ctx, exec.ID)
 	if err != nil {
@@ -170,7 +221,7 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 
 		p.skipRemainingMainSteps(cleanupCtx, stepsByID, completedSteps)
 		p.runCleanup(cleanupCtx, state, stepsByID[StepCleanup], &err)
-		p.finalizeExecution(cleanupCtx, state, err)
+		p.finalizeExecution(cleanupCtx, state, err, ctx.Err())
 	}()
 
 	for _, action := range p.mainActions {
@@ -194,6 +245,12 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 			err = fmt.Errorf("start step %s: %w", action.ID(), stepErr)
 			return err
 		}
+		p.emitPipelineEvent(Event{
+			ExecutionID: exec.ID,
+			Type:        "step.started",
+			StepID:      action.ID(),
+			Status:      StatusRunning,
+		})
 
 		res, stepErr := action.Run(ctx, state)
 		if stepErr != nil {
@@ -204,6 +261,16 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 			}
 			_ = p.completeStep(cleanupCtx, step.ID, StatusFailed, output, stepErr.Error())
 			cancel()
+			p.emitPipelineEvent(Event{
+				ExecutionID: exec.ID,
+				Type:        "step.failed",
+				StepID:      action.ID(),
+				Status:      StatusFailed,
+				Data: map[string]any{
+					"error":  stepErr.Error(),
+					"output": output,
+				},
+			})
 			completedSteps[action.ID()] = true
 			activeStep = nil
 
@@ -230,6 +297,14 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 			err = fmt.Errorf("checkpoint step %s: %w", action.ID(), saveErr)
 			return err
 		}
+
+		p.emitPipelineEvent(Event{
+			ExecutionID: exec.ID,
+			Type:        "step." + stepStatus,
+			StepID:      action.ID(),
+			Status:      stepStatus,
+			Data:        output,
+		})
 
 		completedSteps[action.ID()] = true
 		activeStep = nil
@@ -286,6 +361,12 @@ func (p *Pipeline) skipRemainingMainSteps(ctx context.Context, stepsByID map[str
 		_ = p.completeStep(ctx, step.ID, StatusSkipped, map[string]any{
 			"reason": "prior stage halted execution",
 		}, "")
+		p.emitPipelineEvent(Event{
+			ExecutionID: step.ExecutionID,
+			Type:        "step.skipped",
+			StepID:      action.ID(),
+			Status:      StatusSkipped,
+		})
 	}
 }
 
@@ -302,6 +383,12 @@ func (p *Pipeline) runCleanup(ctx context.Context, state *ExecutionState, cleanu
 		CurrentStep: textValue(StepCleanup),
 	})
 	_, _ = p.queries.StartExecutionStep(ctx, cleanupStep.ID)
+	p.emitPipelineEvent(Event{
+		ExecutionID: state.Execution.ID,
+		Type:        "step.started",
+		StepID:      StepCleanup,
+		Status:      StatusRunning,
+	})
 
 	res, cleanupErr := p.cleanup.Run(ctx, state)
 	if cleanupErr != nil {
@@ -310,6 +397,13 @@ func (p *Pipeline) runCleanup(ctx context.Context, state *ExecutionState, cleanu
 			"error", cleanupErr,
 		)
 		_ = p.completeStep(ctx, cleanupStep.ID, StatusFailed, nil, cleanupErr.Error())
+		p.emitPipelineEvent(Event{
+			ExecutionID: state.Execution.ID,
+			Type:        "step.failed",
+			StepID:      StepCleanup,
+			Status:      StatusFailed,
+			Data:        map[string]any{"error": cleanupErr.Error()},
+		})
 		if *primaryErr == nil {
 			*primaryErr = fmt.Errorf("step %s: %w", StepCleanup, cleanupErr)
 		} else {
@@ -327,13 +421,20 @@ func (p *Pipeline) runCleanup(ctx context.Context, state *ExecutionState, cleanu
 		}
 	}
 	_ = p.completeStep(ctx, cleanupStep.ID, status, output, "")
+	p.emitPipelineEvent(Event{
+		ExecutionID: state.Execution.ID,
+		Type:        "step." + status,
+		StepID:      StepCleanup,
+		Status:      status,
+		Data:        output,
+	})
 }
 
-func (p *Pipeline) finalizeExecution(ctx context.Context, state *ExecutionState, execErr error) {
+func (p *Pipeline) finalizeExecution(ctx context.Context, state *ExecutionState, execErr, runCtxErr error) {
 	status := StatusCompleted
 	var errText pgtype.Text
 	if execErr != nil {
-		if errors.Is(execErr, context.Canceled) {
+		if errors.Is(execErr, context.Canceled) || errors.Is(runCtxErr, context.Canceled) {
 			status = StatusCancelled
 		} else {
 			status = StatusFailed
@@ -374,6 +475,23 @@ func (p *Pipeline) finalizeExecution(ctx context.Context, state *ExecutionState,
 			"error", dbErr,
 		)
 	}
+
+	p.emitPipelineEvent(Event{
+		ExecutionID: state.Execution.ID,
+		Type:        "execution." + status,
+		Status:      status,
+		Data:        summary,
+	})
+}
+
+func (p *Pipeline) emitPipelineEvent(ev Event) {
+	if p.pipelineSink == nil {
+		return
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	p.pipelineSink(ev)
 }
 
 func (p *Pipeline) failWithoutSteps(execID, taskID uuid.UUID, execErr error) {

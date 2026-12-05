@@ -17,6 +17,21 @@ SELECT * FROM executions
 WHERE task_id = $1
 ORDER BY created_at DESC;
 
+-- name: ListExecutions :many
+SELECT * FROM executions
+ORDER BY created_at DESC
+LIMIT $1 OFFSET $2;
+
+-- name: CancelExecution :one
+UPDATE executions
+SET
+    status = 'cancelled',
+    finished_at = now(),
+    error_message = COALESCE($2, error_message),
+    updated_at = now()
+WHERE id = $1 AND status IN ('pending', 'running')
+RETURNING *;
+
 -- name: UpdateExecutionStatus :one
 UPDATE executions
 SET status = $2, updated_at = now()

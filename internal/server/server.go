@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/zeshhq/zesh/internal/auth"
 	"github.com/zeshhq/zesh/internal/config"
+	"github.com/zeshhq/zesh/internal/handler"
 )
 
 // Pinger abstracts database connectivity checks for the server readiness probe.
@@ -20,18 +22,57 @@ type Pinger interface {
 type Server struct {
 	cfg        config.ServerConfig
 	db         Pinger
+	authMW     *auth.Middleware
+	authH      *auth.Handler
+	taskH      *handler.TaskHandler
+	execH      *handler.ExecutionHandler
+	credH      *handler.CredentialHandler
+	orgH       *handler.OrganizationHandler
 	httpServer *http.Server
 }
 
-// New creates a new Server instance with required configuration and database pinger.
-func New(cfg config.ServerConfig, db Pinger) *Server {
+// New creates a Server with all mandatory subsystem dependencies enforced at construction time.
+func New(
+	cfg config.ServerConfig,
+	db Pinger,
+	authMW *auth.Middleware,
+	authH *auth.Handler,
+	taskH *handler.TaskHandler,
+	execH *handler.ExecutionHandler,
+	credH *handler.CredentialHandler,
+	orgH *handler.OrganizationHandler,
+) *Server {
 	if db == nil {
 		panic("server: database pinger cannot be nil")
 	}
+	if authMW == nil {
+		panic("server: auth middleware cannot be nil")
+	}
+	if authH == nil {
+		panic("server: auth handler cannot be nil")
+	}
+	if taskH == nil {
+		panic("server: task handler cannot be nil")
+	}
+	if execH == nil {
+		panic("server: execution handler cannot be nil")
+	}
+	if credH == nil {
+		panic("server: credential handler cannot be nil")
+	}
+	if orgH == nil {
+		panic("server: organization handler cannot be nil")
+	}
 
 	s := &Server{
-		cfg: cfg,
-		db:  db,
+		cfg:    cfg,
+		db:     db,
+		authMW: authMW,
+		authH:  authH,
+		taskH:  taskH,
+		execH:  execH,
+		credH:  credH,
+		orgH:   orgH,
 	}
 
 	s.httpServer = &http.Server{

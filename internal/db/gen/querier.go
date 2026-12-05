@@ -11,8 +11,10 @@ import (
 )
 
 type Querier interface {
+	CancelExecution(ctx context.Context, arg CancelExecutionParams) (Execution, error)
 	CompleteExecution(ctx context.Context, arg CompleteExecutionParams) (Execution, error)
 	CompleteExecutionStep(ctx context.Context, arg CompleteExecutionStepParams) (ExecutionStep, error)
+	CountUsers(ctx context.Context) (int64, error)
 	CreateArtifact(ctx context.Context, arg CreateArtifactParams) (Artifact, error)
 	CreateCredential(ctx context.Context, arg CreateCredentialParams) (Credential, error)
 	CreateExecution(ctx context.Context, arg CreateExecutionParams) (Execution, error)
@@ -33,6 +35,7 @@ type Querier interface {
 	ListArtifactsByExecution(ctx context.Context, executionID uuid.UUID) ([]Artifact, error)
 	ListArtifactsByStep(ctx context.Context, stepID *uuid.UUID) ([]Artifact, error)
 	ListCredentialsByUser(ctx context.Context, userID *uuid.UUID) ([]Credential, error)
+	ListExecutions(ctx context.Context, arg ListExecutionsParams) ([]Execution, error)
 	ListExecutionsByTask(ctx context.Context, taskID uuid.UUID) ([]Execution, error)
 	ListStepsByExecution(ctx context.Context, executionID uuid.UUID) ([]ExecutionStep, error)
 	ListSystemCredentials(ctx context.Context) ([]Credential, error)
@@ -45,6 +48,7 @@ type Querier interface {
 	UpdateExecutionCurrentStep(ctx context.Context, arg UpdateExecutionCurrentStepParams) (Execution, error)
 	UpdateExecutionStatus(ctx context.Context, arg UpdateExecutionStatusParams) (Execution, error)
 	UpdateTaskStatus(ctx context.Context, arg UpdateTaskStatusParams) (Task, error)
+	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error)
 	UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (User, error)
 }
 

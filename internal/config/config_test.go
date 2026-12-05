@@ -230,6 +230,29 @@ func TestConfig_ValidationFailures(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "zero auth session ttl",
+			modify: func(c *Config) {
+				c.Auth.SessionTTL = 0
+			},
+			wantErr: true,
+		},
+		{
+			name: "dev auth enabled in production",
+			modify: func(c *Config) {
+				c.App.Env = EnvProduction
+				c.Auth.DevAuthEnabled = true
+			},
+			wantErr: true,
+		},
+		{
+			name: "partial github oauth config",
+			modify: func(c *Config) {
+				c.Auth.GitHubClientID = "client-id"
+				c.Auth.GitHubClientSecret = ""
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {

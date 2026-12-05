@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v4"
@@ -30,6 +31,7 @@ type Config struct {
 	Agent    AgentConfig    `yaml:"agent"`
 	Queue    QueueConfig    `yaml:"queue"`
 	Workflow WorkflowConfig `yaml:"workflow"`
+	Auth     AuthConfig     `yaml:"auth"`
 }
 
 type AppConfig struct {
@@ -43,6 +45,7 @@ type ServerConfig struct {
 	WriteTimeout    time.Duration `yaml:"write_timeout"`
 	IdleTimeout     time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
+	AllowedOrigins  []string      `yaml:"allowed_origins"`
 }
 
 type DatabaseConfig struct {
@@ -87,6 +90,15 @@ type WorkflowConfig struct {
 	CleanupTimeout time.Duration `yaml:"cleanup_timeout"`
 }
 
+type AuthConfig struct {
+	GitHubClientID     string        `yaml:"github_client_id"`
+	GitHubClientSecret string        `yaml:"-"`
+	GitHubCallbackURL  string        `yaml:"github_callback_url"`
+	SessionTTL         time.Duration `yaml:"session_ttl"`
+	CookieSecure       bool          `yaml:"cookie_secure"`
+	DevAuthEnabled     bool          `yaml:"dev_auth_enabled"`
+}
+
 func DefaultConfig() *Config {
 	return &Config{
 		App: AppConfig{
@@ -99,6 +111,7 @@ func DefaultConfig() *Config {
 			WriteTimeout:    30 * time.Second,
 			IdleTimeout:     60 * time.Second,
 			ShutdownTimeout: 10 * time.Second,
+			AllowedOrigins:  []string{"http://localhost:5173", "http://localhost:8080"},
 		},
 		Database: DatabaseConfig{
 			URL:             "postgres://zesh:zesh_dev@localhost:5432/zesh?sslmode=disable",
@@ -133,6 +146,12 @@ func DefaultConfig() *Config {
 			VerifyCommand:  "",
 			DraftPR:        true,
 			CleanupTimeout: 30 * time.Second,
+		},
+		Auth: AuthConfig{
+			GitHubCallbackURL: "http://localhost:8080/api/v1/auth/github/callback",
+			SessionTTL:        7 * 24 * time.Hour,
+			CookieSecure:      false,
+			DevAuthEnabled:    true,
 		},
 	}
 }
@@ -176,6 +195,16 @@ func applyEnvOverrides(cfg *Config) error {
 
 	if val, ok := getEnvInt("PORT"); ok {
 		cfg.Server.Port = val
+	}
+	if val := getEnv("ZESH_SERVER_ALLOWED_ORIGINS", ""); val != "" {
+		parts := strings.Split(val, ",")
+		origins := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				origins = append(origins, trimmed)
+			}
+		}
+		cfg.Server.AllowedOrigins = origins
 	}
 
 	if val := getEnv("DATABASE_URL", ""); val != "" {
@@ -254,6 +283,27 @@ func applyEnvOverrides(cfg *Config) error {
 		cfg.Workflow.CleanupTimeout = time.Duration(val) * time.Second
 	}
 
+	if val := getEnv("GITHUB_CLIENT_ID", ""); val != "" {
+		cfg.Auth.GitHubClientID = val
+	}
+	if val := getEnv("GITHUB_CLIENT_SECRET", ""); val != "" {
+		cfg.Auth.GitHubClientSecret = val
+	}
+	if val := getEnv("GITHUB_CALLBACK_URL", ""); val != "" {
+		cfg.Auth.GitHubCallbackURL = val
+	}
+	if val, ok := getEnvInt("ZESH_AUTH_SESSION_TTL_SECONDS"); ok {
+		cfg.Auth.SessionTTL = time.Duration(val) * time.Second
+	}
+	if val, ok := getEnvBool("ZESH_AUTH_COOKIE_SECURE"); ok {
+		cfg.Auth.CookieSecure = val
+	}
+	if val, ok := getEnvBool("ZESH_AUTH_DEV_ENABLED"); ok {
+		cfg.Auth.DevAuthEnabled = val
+	} else if cfg.App.Env == EnvProduction {
+		cfg.Auth.DevAuthEnabled = false
+	}
+
 	return nil
 }
 
@@ -324,6 +374,16 @@ func (c *Config) Validate() error {
 
 	if c.Workflow.CleanupTimeout <= 0 {
 		return errors.New("workflow.cleanup_timeout must be greater than 0")
+	}
+
+	if c.Auth.SessionTTL <= 0 {
+		return errors.New("auth.session_ttl must be greater than 0")
+	}
+	if c.App.Env == EnvProduction && c.Auth.DevAuthEnabled {
+		return errors.New("auth.dev_auth_enabled cannot be true in production")
+	}
+	if (c.Auth.GitHubClientID != "") != (c.Auth.GitHubClientSecret != "") {
+		return errors.New("auth.github_client_id and auth.github_client_secret must both be set when configuring GitHub OAuth")
 	}
 
 	return nil

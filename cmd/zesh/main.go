@@ -9,14 +9,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zeshhq/zesh/internal/auth"
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
+	"github.com/zeshhq/zesh/internal/handler"
 	"github.com/zeshhq/zesh/internal/integration/credential"
 	ghvcs "github.com/zeshhq/zesh/internal/integration/vcs/github"
 	"github.com/zeshhq/zesh/internal/queue"
 	"github.com/zeshhq/zesh/internal/sandbox"
 	"github.com/zeshhq/zesh/internal/security"
 	"github.com/zeshhq/zesh/internal/server"
+	"github.com/zeshhq/zesh/internal/sse"
 	"github.com/zeshhq/zesh/internal/workflow"
 )
 
@@ -67,6 +70,11 @@ func run() error {
 	credStore := credential.NewStore(database.Queries(), cipher)
 	vcsProvider := ghvcs.NewClient(credStore)
 	agentFactory := workflow.NewCredentialAgentFactory(cfg.Agent, credStore)
+
+	sseBroker := sse.NewBroker()
+	defer sseBroker.Close()
+	cancelReg := workflow.NewCancelRegistry()
+
 	pipeline := workflow.NewPipeline(
 		database.Queries(),
 		sandboxMgr,
@@ -75,6 +83,17 @@ func run() error {
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
+		workflow.WithPipelineEventListener(func(ev workflow.Event) {
+			sseBroker.Publish(sse.Event{
+				ExecutionID: ev.ExecutionID,
+				Type:        ev.Type,
+				StepID:      ev.StepID,
+				Status:      ev.Status,
+				Timestamp:   ev.Timestamp,
+				Data:        ev.Data,
+			})
+		}),
+		workflow.WithCancelRegistry(cancelReg),
 	)
 
 	queueCtx, cancelQueue := context.WithTimeout(context.Background(), 10*time.Second)
@@ -95,7 +114,7 @@ func run() error {
 		}
 	}()
 
-	srv := server.New(cfg.Server, database)
+	srv := buildServer(cfg, database, queueClient, credStore, sseBroker, cancelReg)
 
 	serverErr := make(chan error, 1)
 	go func() {
@@ -122,4 +141,25 @@ func run() error {
 	}
 
 	return nil
+}
+
+func buildServer(
+	cfg *config.Config,
+	database *db.DB,
+	enqueuer queue.Enqueuer,
+	credStore credential.Resolver,
+	broker *sse.Broker,
+	cancels *workflow.CancelRegistry,
+) *server.Server {
+	sessions := auth.NewSessionManager(cfg.Security, cfg.Auth)
+	ghOAuth := auth.NewOAuthGitHubClient(cfg.Auth)
+	authMW := auth.NewMiddleware(sessions, database.Queries())
+	authH := auth.NewHandler(cfg.Auth, cfg.App.Env, sessions, database.Queries(), ghOAuth)
+
+	taskH := handler.NewTaskHandler(database.Queries(), database, enqueuer)
+	execH := handler.NewExecutionHandler(database.Queries(), database, enqueuer, broker, cancels)
+	credH := handler.NewCredentialHandler(credStore)
+	orgH := handler.NewOrganizationHandler(database.Queries(), cfg)
+
+	return server.New(cfg.Server, database, authMW, authH, taskH, execH, credH, orgH)
 }

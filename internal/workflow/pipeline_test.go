@@ -676,6 +676,124 @@ func TestParseIssueNumber(t *testing.T) {
 	}
 }
 
+func TestPipeline_EmitsPipelineAndAgentEvents(t *testing.T) {
+	h := newPipelineHarness(t)
+
+	var (
+		mu     sync.Mutex
+		events []Event
+	)
+
+	factory := AgentFactoryFunc(func(context.Context) (AgentRunner, error) {
+		return agentRunnerFunc(func(_ context.Context, req agent.RunRequest) *agent.RunResult {
+			if req.EventListener != nil {
+				req.EventListener(agent.Event{
+					Type:      agent.EventThought,
+					Iteration: 1,
+					Timestamp: time.Now(),
+					Thought:   "Inspecting handler",
+				})
+			}
+			return &agent.RunResult{
+				Status:      agent.RunStatusSucceeded,
+				FinalAnswer: "Done",
+				Iterations:  1,
+			}
+		}), nil
+	})
+
+	p := NewPipeline(
+		h.queries,
+		h.sandboxes,
+		h.vcsProvider,
+		factory,
+		config.SandboxConfig{RunnerImage: "zesh/runner-base:latest", Timeout: time.Minute},
+		config.AgentConfig{Timeout: time.Minute},
+		config.WorkflowConfig{DraftPR: true, CleanupTimeout: 5 * time.Second},
+		WithPipelineEventListener(func(ev Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, ev)
+		}),
+	)
+
+	if err := p.Execute(context.Background(), h.execution.ID); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	seen := make(map[string]bool)
+	for _, ev := range events {
+		if ev.ExecutionID != h.execution.ID {
+			t.Fatalf("unexpected execution_id %s in event %+v", ev.ExecutionID, ev)
+		}
+		seen[ev.Type] = true
+	}
+
+	for _, want := range []string{"execution.started", "step.started", "step.completed", "agent.thought", "execution.completed"} {
+		if !seen[want] {
+			t.Errorf("expected event type %q to be emitted, got %v", want, seen)
+		}
+	}
+}
+
+func TestPipeline_CancelRegistryInterruptsExecution(t *testing.T) {
+	h := newPipelineHarness(t)
+	reg := NewCancelRegistry()
+
+	started := make(chan struct{})
+	factory := AgentFactoryFunc(func(context.Context) (AgentRunner, error) {
+		return agentRunnerFunc(func(ctx context.Context, _ agent.RunRequest) *agent.RunResult {
+			close(started)
+			<-ctx.Done()
+			return &agent.RunResult{
+				Status: agent.RunStatusFailed,
+				Error:  ctx.Err().Error(),
+			}
+		}), nil
+	})
+
+	p := NewPipeline(
+		h.queries,
+		h.sandboxes,
+		h.vcsProvider,
+		factory,
+		config.SandboxConfig{RunnerImage: "zesh/runner-base:latest", Timeout: time.Minute},
+		config.AgentConfig{Timeout: time.Minute},
+		config.WorkflowConfig{CleanupTimeout: 5 * time.Second},
+		WithCancelRegistry(reg),
+	)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- p.Execute(context.Background(), h.execution.ID)
+	}()
+
+	select {
+	case <-started:
+	case err := <-errCh:
+		t.Fatalf("Execute exited before agent started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agent to start")
+	}
+	if ok := reg.Cancel(h.execution.ID); !ok {
+		t.Fatal("expected CancelRegistry.Cancel to find active execution")
+	}
+
+	if err := <-errCh; err == nil {
+		t.Fatal("expected Execute to return cancellation error")
+	}
+
+	if h.execution.Status != StatusCancelled {
+		t.Fatalf("expected execution status cancelled, got %s", h.execution.Status)
+	}
+	if reg.Cancel(h.execution.ID) {
+		t.Fatal("expected execution to be unregistered after Execute exits")
+	}
+}
+
 type startFailingSandbox struct {
 	*sandbox.MockSandbox
 	onStop func()
