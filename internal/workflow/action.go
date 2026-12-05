@@ -130,7 +130,13 @@ func (f *CredentialAgentFactory) Build(ctx context.Context) (AgentRunner, error)
 	var llm provider.LLMProvider
 	switch providerName {
 	case credential.ProviderGemini:
-		llm = provider.NewGemini(apiKey, f.cfg.Model)
+		var opts []provider.Option
+		if f.cfg.ThinkingBudget != nil {
+			opts = append(opts, provider.WithThinkingBudget(*f.cfg.ThinkingBudget))
+		} else if strings.TrimSpace(f.cfg.ThinkingLevel) != "" {
+			opts = append(opts, provider.WithThinkingLevel(f.cfg.ThinkingLevel))
+		}
+		llm = provider.NewGemini(apiKey, f.cfg.Model, opts...)
 	default:
 		return nil, fmt.Errorf("unsupported agent provider %q", providerName)
 	}
@@ -285,6 +291,7 @@ func (a *runAgentAction) Run(ctx context.Context, state *ExecutionState) (*StepR
 		"iterations":   res.Iterations,
 		"duration_ms":  res.Duration.Milliseconds(),
 		"final_answer": res.FinalAnswer,
+		"steps":        summarizeAgentSteps(res.Steps),
 	}
 
 	if res.Status != agent.RunStatusSucceeded {
@@ -495,4 +502,59 @@ func truncateOutput(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "\n...[truncated]"
+}
+
+func summarizeAgentSteps(steps []agent.StepRecord) []map[string]any {
+	if len(steps) == 0 {
+		return nil
+	}
+
+	const maxPersistedFieldLen = 1024
+	out := make([]map[string]any, 0, len(steps))
+	for _, s := range steps {
+		durationMs := s.DurationMs
+		if durationMs == 0 && s.Duration > 0 {
+			durationMs = s.Duration.Milliseconds()
+		}
+
+		entry := map[string]any{
+			"iteration":        s.Iteration,
+			"llm_duration_ms":  s.LLMDurationMs,
+			"tool_duration_ms": s.ToolDurationMs,
+			"duration_ms":      durationMs,
+		}
+		if s.Thought != "" {
+			entry["thought"] = truncateOutput(s.Thought, maxPersistedFieldLen)
+		}
+		if len(s.ToolCalls) > 0 {
+			calls := make([]map[string]any, 0, len(s.ToolCalls))
+			for _, tc := range s.ToolCalls {
+				call := map[string]any{
+					"name":        tc.Name,
+					"duration_ms": tc.DurationMs,
+				}
+				if tc.Args != "" {
+					call["args"] = truncateOutput(tc.Args, maxPersistedFieldLen)
+				}
+				if tc.Output != "" {
+					call["output"] = truncateOutput(tc.Output, maxPersistedFieldLen)
+				}
+				if tc.IsError {
+					call["is_error"] = true
+				}
+				calls = append(calls, call)
+			}
+			entry["tool_calls"] = calls
+		} else if s.ToolName != "" {
+			entry["tool_name"] = s.ToolName
+			if s.ToolArgs != "" {
+				entry["tool_args"] = truncateOutput(s.ToolArgs, maxPersistedFieldLen)
+			}
+			if s.ToolOutput != "" {
+				entry["tool_output"] = truncateOutput(s.ToolOutput, maxPersistedFieldLen)
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
 }

@@ -30,6 +30,14 @@ sandbox:
 storage:
   artifacts_dir: ./data/artifacts
 
+agent:
+  provider: gemini
+  model: gemini-3.8-flash
+  thinking_level: low     # minimal | low | medium | high | xhigh (or "" for model default)
+  # thinking_budget: 0    # optional token budget for Gemini 2.5 models
+  max_iterations: 25
+  timeout: 15m
+
 queue:
   max_workers: 5
   job_timeout: 45m

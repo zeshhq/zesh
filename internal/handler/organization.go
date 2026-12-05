@@ -122,6 +122,7 @@ func (h *OrganizationHandler) GetSettings(w http.ResponseWriter, _ *http.Request
 			"app_env":                 h.cfg.App.Env,
 			"agent_provider":          h.cfg.Agent.Provider,
 			"agent_model":             h.cfg.Agent.Model,
+			"agent_thinking_level":    h.cfg.Agent.ThinkingLevel,
 			"agent_max_iterations":    h.cfg.Agent.MaxIterations,
 			"sandbox_runner_image":    h.cfg.Sandbox.RunnerImage,
 			"workflow_verify_command": h.cfg.Workflow.VerifyCommand,

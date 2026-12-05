@@ -326,3 +326,96 @@ func TestGeminiProvider_LiveIntegration(t *testing.T) {
 		t.Errorf("expected live response to contain PONG, got: %q", resp.Content)
 	}
 }
+
+func TestGeminiProvider_GenerationAndThinkingConfig(t *testing.T) {
+	tests := []struct {
+		name           string
+		model          string
+		opts           []provider.Option
+		wantLevel      string
+		wantBudget     *int
+		wantNoThinking bool
+	}{
+		{
+			name:      "gemini 3 sends thinkingLevel and zero temperature",
+			model:     "gemini-3.8-flash",
+			opts:      []provider.Option{provider.WithThinkingLevel("low")},
+			wantLevel: "LOW",
+		},
+		{
+			name:           "gemini 2.5 skips thinkingLevel",
+			model:          "gemini-2.5-flash",
+			opts:           []provider.Option{provider.WithThinkingLevel("low")},
+			wantNoThinking: true,
+		},
+		{
+			name:       "explicit zero thinkingBudget is serialized",
+			model:      "gemini-2.5-flash",
+			opts:       []provider.Option{provider.WithThinkingBudget(0)},
+			wantBudget: intPtr(0),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var captured []byte
+			mockClient := newTestHTTPClient(func(r *http.Request) (*http.Response, error) {
+				var err error
+				captured, err = io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatalf("read body: %v", err)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}]}`)),
+				}, nil
+			})
+
+			opts := append([]provider.Option{provider.WithHTTPClient(mockClient)}, tt.opts...)
+			p := provider.NewGemini("test-key", tt.model, opts...)
+			_, err := p.Generate(context.Background(), provider.GenerateRequest{
+				Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			var payload map[string]any
+			if err := json.Unmarshal(captured, &payload); err != nil {
+				t.Fatalf("unmarshal payload: %v", err)
+			}
+
+			genCfg, ok := payload["generationConfig"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing generationConfig in %s", string(captured))
+			}
+			temp, hasTemp := genCfg["temperature"]
+			if !hasTemp || temp != 0.0 {
+				t.Fatalf("expected temperature=0 in generationConfig, got %v (present=%v)", temp, hasTemp)
+			}
+
+			thinkingCfg, hasThinking := genCfg["thinkingConfig"].(map[string]any)
+			if tt.wantNoThinking {
+				if hasThinking {
+					t.Fatalf("expected no thinkingConfig, got %+v", thinkingCfg)
+				}
+				return
+			}
+			if !hasThinking {
+				t.Fatalf("expected thinkingConfig in %s", string(captured))
+			}
+			if tt.wantLevel != "" && thinkingCfg["thinkingLevel"] != tt.wantLevel {
+				t.Fatalf("expected thinkingLevel %q, got %v", tt.wantLevel, thinkingCfg["thinkingLevel"])
+			}
+			if tt.wantBudget != nil {
+				gotBudget, ok := thinkingCfg["thinkingBudget"].(float64)
+				if !ok || int(gotBudget) != *tt.wantBudget {
+					t.Fatalf("expected thinkingBudget %d, got %v", *tt.wantBudget, thinkingCfg["thinkingBudget"])
+				}
+			}
+		})
+	}
+}
+
+func intPtr(v int) *int { return &v }
