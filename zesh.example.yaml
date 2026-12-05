@@ -12,6 +12,9 @@ server:
   write_timeout: 30s
   idle_timeout: 60s
   shutdown_timeout: 10s
+  allowed_origins:
+    - http://localhost:5173
+    - http://localhost:8080
 
 database:
   url: postgres://zesh:zesh_dev@localhost:5432/zesh?sslmode=disable
@@ -36,4 +39,11 @@ workflow:
   verify_command: ""
   draft_pr: true
   cleanup_timeout: 30s
+
+auth:
+  github_client_id: ""
+  github_callback_url: http://localhost:8080/api/v1/auth/github/callback
+  session_ttl: 168h
+  cookie_secure: false
+  dev_auth_enabled: true
 

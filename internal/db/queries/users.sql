@@ -27,3 +27,12 @@ SET role = $2, updated_at = now()
 WHERE id = $1
 RETURNING *;
 
+-- name: UpdateUserProfile :one
+UPDATE users
+SET github_login = $2, email = $3, updated_at = now()
+WHERE id = $1
+RETURNING *;
+
+-- name: CountUsers :one
+SELECT count(*) FROM users;
+

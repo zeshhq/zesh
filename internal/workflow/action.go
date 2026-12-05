@@ -227,9 +227,10 @@ func (a *checkoutAction) Run(ctx context.Context, state *ExecutionState) (*StepR
 }
 
 type runAgentAction struct {
-	factory   AgentFactory
-	timeout   time.Duration
-	eventSink agent.EventListener
+	factory      AgentFactory
+	timeout      time.Duration
+	eventSink    agent.EventListener
+	pipelineSink PipelineEventListener
 }
 
 func (a *runAgentAction) ID() string { return StepRunAgent }
@@ -247,12 +248,31 @@ func (a *runAgentAction) Run(ctx context.Context, state *ExecutionState) (*StepR
 		defer cancel()
 	}
 
+	var listener agent.EventListener
+	if a.eventSink != nil || a.pipelineSink != nil {
+		execID := state.Execution.ID
+		listener = func(ev agent.Event) {
+			if a.eventSink != nil {
+				a.eventSink(ev)
+			}
+			if a.pipelineSink != nil {
+				a.pipelineSink(Event{
+					ExecutionID: execID,
+					Type:        string(ev.Type),
+					StepID:      StepRunAgent,
+					Timestamp:   ev.Timestamp,
+					Data:        ev,
+				})
+			}
+		}
+	}
+
 	objective := buildAgentObjective(state.Task)
 	res := runner.Run(runCtx, agent.RunRequest{
 		TaskID:        state.Task.ID.String(),
 		Objective:     objective,
 		Sandbox:       state.Sandbox,
-		EventListener: a.eventSink,
+		EventListener: listener,
 	})
 	state.AgentRes = res
 
@@ -271,6 +291,9 @@ func (a *runAgentAction) Run(ctx context.Context, state *ExecutionState) (*StepR
 		detail := res.Error
 		if detail == "" {
 			detail = string(res.Status)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return &StepResult{Output: output}, fmt.Errorf("agent execution %s: %s: %w", res.Status, detail, ctxErr)
 		}
 		return &StepResult{Output: output}, fmt.Errorf("agent execution %s: %s", res.Status, detail)
 	}

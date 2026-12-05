@@ -13,7 +13,9 @@ type MockQuerier struct {
 	GetUserByIDFunc                   func(ctx context.Context, id uuid.UUID) (gen.User, error)
 	GetUserByGithubIDFunc             func(ctx context.Context, githubID string) (gen.User, error)
 	ListUsersFunc                     func(ctx context.Context) ([]gen.User, error)
+	CountUsersFunc                    func(ctx context.Context) (int64, error)
 	UpdateUserRoleFunc                func(ctx context.Context, arg gen.UpdateUserRoleParams) (gen.User, error)
+	UpdateUserProfileFunc             func(ctx context.Context, arg gen.UpdateUserProfileParams) (gen.User, error)
 	CreateCredentialFunc              func(ctx context.Context, arg gen.CreateCredentialParams) (gen.Credential, error)
 	GetCredentialByIDFunc             func(ctx context.Context, id uuid.UUID) (gen.Credential, error)
 	GetUserCredentialByProviderFunc   func(ctx context.Context, arg gen.GetUserCredentialByProviderParams) (gen.Credential, error)
@@ -29,7 +31,9 @@ type MockQuerier struct {
 	DeleteTaskFunc                    func(ctx context.Context, id uuid.UUID) error
 	CreateExecutionFunc               func(ctx context.Context, arg gen.CreateExecutionParams) (gen.Execution, error)
 	GetExecutionByIDFunc              func(ctx context.Context, id uuid.UUID) (gen.Execution, error)
+	ListExecutionsFunc                func(ctx context.Context, arg gen.ListExecutionsParams) ([]gen.Execution, error)
 	ListExecutionsByTaskFunc          func(ctx context.Context, taskID uuid.UUID) ([]gen.Execution, error)
+	CancelExecutionFunc               func(ctx context.Context, arg gen.CancelExecutionParams) (gen.Execution, error)
 	UpdateExecutionStatusFunc         func(ctx context.Context, arg gen.UpdateExecutionStatusParams) (gen.Execution, error)
 	StartExecutionFunc                func(ctx context.Context, id uuid.UUID) (gen.Execution, error)
 	UpdateExecutionCurrentStepFunc    func(ctx context.Context, arg gen.UpdateExecutionCurrentStepParams) (gen.Execution, error)
@@ -83,6 +87,20 @@ func (m *MockQuerier) UpdateUserRole(ctx context.Context, arg gen.UpdateUserRole
 		return m.UpdateUserRoleFunc(ctx, arg)
 	}
 	return gen.User{}, nil
+}
+
+func (m *MockQuerier) UpdateUserProfile(ctx context.Context, arg gen.UpdateUserProfileParams) (gen.User, error) {
+	if m.UpdateUserProfileFunc != nil {
+		return m.UpdateUserProfileFunc(ctx, arg)
+	}
+	return gen.User{}, nil
+}
+
+func (m *MockQuerier) CountUsers(ctx context.Context) (int64, error) {
+	if m.CountUsersFunc != nil {
+		return m.CountUsersFunc(ctx)
+	}
+	return 0, nil
 }
 
 func (m *MockQuerier) CreateCredential(ctx context.Context, arg gen.CreateCredentialParams) (gen.Credential, error) {
@@ -190,11 +208,25 @@ func (m *MockQuerier) GetExecutionByID(ctx context.Context, id uuid.UUID) (gen.E
 	return gen.Execution{}, nil
 }
 
+func (m *MockQuerier) ListExecutions(ctx context.Context, arg gen.ListExecutionsParams) ([]gen.Execution, error) {
+	if m.ListExecutionsFunc != nil {
+		return m.ListExecutionsFunc(ctx, arg)
+	}
+	return nil, nil
+}
+
 func (m *MockQuerier) ListExecutionsByTask(ctx context.Context, taskID uuid.UUID) ([]gen.Execution, error) {
 	if m.ListExecutionsByTaskFunc != nil {
 		return m.ListExecutionsByTaskFunc(ctx, taskID)
 	}
 	return nil, nil
+}
+
+func (m *MockQuerier) CancelExecution(ctx context.Context, arg gen.CancelExecutionParams) (gen.Execution, error) {
+	if m.CancelExecutionFunc != nil {
+		return m.CancelExecutionFunc(ctx, arg)
+	}
+	return gen.Execution{}, nil
 }
 
 func (m *MockQuerier) UpdateExecutionStatus(ctx context.Context, arg gen.UpdateExecutionStatusParams) (gen.Execution, error) {
@@ -294,4 +326,3 @@ func (m *MockQuerier) ListArtifactsByStep(ctx context.Context, stepID *uuid.UUID
 	}
 	return nil, nil
 }
-
