@@ -8,10 +8,17 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+
+type geminiCallMeta struct {
+	name             string
+	thoughtSignature string
+}
 
 // GeminiProvider implements LLMProvider using the Google Gemini REST API with
 // native function calling support.
@@ -22,6 +29,9 @@ type GeminiProvider struct {
 	thinkingLevel  string
 	thinkingBudget *int
 	client         *http.Client
+	nextCallID     atomic.Uint64
+	mu             sync.RWMutex
+	calls          map[string]geminiCallMeta
 }
 
 // Option allows configuring optional parameters for GeminiProvider.
@@ -70,6 +80,7 @@ func NewGemini(apiKey, model string, opts ...Option) *GeminiProvider {
 		model:   model,
 		baseURL: geminiBaseURL,
 		client:  &http.Client{Timeout: 120 * time.Second},
+		calls:   make(map[string]geminiCallMeta),
 	}
 	for _, opt := range opts {
 		opt(g)
@@ -138,6 +149,8 @@ type geminiContent struct {
 
 type geminiPart struct {
 	Text             string                  `json:"text,omitempty"`
+	Thought          bool                    `json:"thought,omitempty"`
+	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
 }
@@ -208,6 +221,7 @@ func (g *GeminiProvider) buildRequest(req GenerateRequest) geminiRequest {
 						Name: tc.Name,
 						Args: tc.Args,
 					},
+					ThoughtSignature: g.thoughtSignature(tc.ID),
 				})
 			}
 			gemReq.Contents = append(gemReq.Contents, content)
@@ -215,15 +229,24 @@ func (g *GeminiProvider) buildRequest(req GenerateRequest) geminiRequest {
 		case RoleTool:
 			if msg.ToolResult != nil {
 				respJSON, _ := json.Marshal(map[string]string{"result": msg.ToolResult.Content})
-				gemReq.Contents = append(gemReq.Contents, geminiContent{
-					Role: "user",
-					Parts: []geminiPart{{
-						FunctionResponse: &geminiFunctionResponse{
-							Name:     msg.ToolResult.CallID,
-							Response: respJSON,
-						},
-					}},
-				})
+				part := geminiPart{
+					FunctionResponse: &geminiFunctionResponse{
+						Name:     g.functionName(msg.ToolResult.CallID),
+						Response: respJSON,
+					},
+				}
+				// Group consecutive tool responses into a single user turn for parallel function calls.
+				if n := len(gemReq.Contents); n > 0 &&
+					gemReq.Contents[n-1].Role == "user" &&
+					len(gemReq.Contents[n-1].Parts) > 0 &&
+					gemReq.Contents[n-1].Parts[0].FunctionResponse != nil {
+					gemReq.Contents[n-1].Parts = append(gemReq.Contents[n-1].Parts, part)
+				} else {
+					gemReq.Contents = append(gemReq.Contents, geminiContent{
+						Role:  "user",
+						Parts: []geminiPart{part},
+					})
+				}
 			}
 		}
 	}
@@ -257,12 +280,14 @@ func (g *GeminiProvider) parseResponse(body []byte) (*GenerateResponse, error) {
 	candidate := gemResp.Candidates[0]
 
 	for _, part := range candidate.Content.Parts {
-		if part.Text != "" {
+		if part.Text != "" && !part.Thought {
 			resp.Content += part.Text
 		}
 		if part.FunctionCall != nil {
+			callID := fmt.Sprintf("%s#%d", part.FunctionCall.Name, g.nextCallID.Add(1))
+			g.rememberCall(callID, part.FunctionCall.Name, part.ThoughtSignature)
 			resp.ToolCalls = append(resp.ToolCalls, ToolCall{
-				ID:   part.FunctionCall.Name,
+				ID:   callID,
 				Name: part.FunctionCall.Name,
 				Args: part.FunctionCall.Args,
 			})
@@ -270,6 +295,30 @@ func (g *GeminiProvider) parseResponse(body []byte) (*GenerateResponse, error) {
 	}
 
 	return resp, nil
+}
+
+func (g *GeminiProvider) rememberCall(callID, name, sig string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls[callID] = geminiCallMeta{
+		name:             name,
+		thoughtSignature: sig,
+	}
+}
+
+func (g *GeminiProvider) thoughtSignature(callID string) string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.calls[callID].thoughtSignature
+}
+
+func (g *GeminiProvider) functionName(callID string) string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if meta, ok := g.calls[callID]; ok && meta.name != "" {
+		return meta.name
+	}
+	return callID
 }
 
 func (g *GeminiProvider) buildThinkingConfig() *geminiThinkingConfig {
