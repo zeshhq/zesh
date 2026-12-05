@@ -209,3 +209,45 @@ func TestDevLogin_AndMiddlewareRBAC(t *testing.T) {
 		t.Fatalf("expected 403 for viewer on admin route, got %d", adminRR.Code)
 	}
 }
+
+func TestHandleProviders_RespectsEnvAndGitHubConfig(t *testing.T) {
+	sm := newTestSessionManager()
+	queries := &db.MockQuerier{}
+
+	devH := NewHandler(
+		config.AuthConfig{DevAuthEnabled: true},
+		config.EnvDevelopment,
+		sm,
+		queries,
+		&MockGitHubClient{IsConfigured: false},
+	)
+	devRR := httptest.NewRecorder()
+	devH.HandleProviders(devRR, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	if devRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", devRR.Code)
+	}
+	var devBody map[string]bool
+	if err := json.Unmarshal(devRR.Body.Bytes(), &devBody); err != nil {
+		t.Fatalf("decode dev providers: %v", err)
+	}
+	if !devBody["dev_auth_enabled"] || devBody["github_oauth_configured"] {
+		t.Fatalf("unexpected dev providers payload: %+v", devBody)
+	}
+
+	prodH := NewHandler(
+		config.AuthConfig{DevAuthEnabled: true},
+		config.EnvProduction,
+		sm,
+		queries,
+		&MockGitHubClient{IsConfigured: true},
+	)
+	prodRR := httptest.NewRecorder()
+	prodH.HandleProviders(prodRR, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	var prodBody map[string]bool
+	if err := json.Unmarshal(prodRR.Body.Bytes(), &prodBody); err != nil {
+		t.Fatalf("decode prod providers: %v", err)
+	}
+	if prodBody["dev_auth_enabled"] || !prodBody["github_oauth_configured"] {
+		t.Fatalf("unexpected prod providers payload: %+v", prodBody)
+	}
+}
