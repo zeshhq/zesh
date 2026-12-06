@@ -71,11 +71,13 @@ type StorageConfig struct {
 }
 
 type AgentConfig struct {
-	Provider      string        `yaml:"provider"`
-	Model         string        `yaml:"model"`
-	APIKey        string        `yaml:"-"`
-	MaxIterations int           `yaml:"max_iterations"`
-	Timeout       time.Duration `yaml:"timeout"`
+	Provider       string        `yaml:"provider"`
+	Model          string        `yaml:"model"`
+	APIKey         string        `yaml:"-"`
+	MaxIterations  int           `yaml:"max_iterations"`
+	Timeout        time.Duration `yaml:"timeout"`
+	ThinkingLevel  string        `yaml:"thinking_level"`
+	ThinkingBudget *int          `yaml:"thinking_budget"`
 }
 
 type QueueConfig struct {
@@ -136,6 +138,7 @@ func DefaultConfig() *Config {
 			Model:         "gemini-3.8-flash",
 			MaxIterations: 25,
 			Timeout:       15 * time.Minute,
+			ThinkingLevel: "low",
 		},
 		Queue: QueueConfig{
 			MaxWorkers:      5,
@@ -262,6 +265,12 @@ func applyEnvOverrides(cfg *Config) error {
 	if val, ok := getEnvInt("ZESH_AGENT_TIMEOUT_SECONDS"); ok {
 		cfg.Agent.Timeout = time.Duration(val) * time.Second
 	}
+	if val, ok := os.LookupEnv("ZESH_AGENT_THINKING_LEVEL"); ok {
+		cfg.Agent.ThinkingLevel = strings.TrimSpace(val)
+	}
+	if val, ok := getEnvInt("ZESH_AGENT_THINKING_BUDGET"); ok {
+		cfg.Agent.ThinkingBudget = &val
+	}
 
 	if val, ok := getEnvInt("ZESH_QUEUE_MAX_WORKERS"); ok {
 		cfg.Queue.MaxWorkers = val
@@ -360,6 +369,16 @@ func (c *Config) Validate() error {
 	}
 	if c.Agent.Timeout <= 0 {
 		return errors.New("agent.timeout must be greater than 0")
+	}
+	if c.Agent.ThinkingLevel != "" {
+		switch strings.ToLower(strings.TrimSpace(c.Agent.ThinkingLevel)) {
+		case "minimal", "low", "medium", "high", "xhigh":
+		default:
+			return fmt.Errorf("agent.thinking_level %q must be one of minimal, low, medium, high, xhigh", c.Agent.ThinkingLevel)
+		}
+	}
+	if c.Agent.ThinkingBudget != nil && *c.Agent.ThinkingBudget < -1 {
+		return fmt.Errorf("agent.thinking_budget must be >= -1, got %d", *c.Agent.ThinkingBudget)
 	}
 
 	if c.Queue.MaxWorkers <= 0 {

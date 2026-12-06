@@ -26,6 +26,28 @@ func TestDefaultConfig_IsValid(t *testing.T) {
 	if len(cfg.Security.EncryptionKey) != 32 {
 		t.Errorf("expected 32-byte encryption key, got %d", len(cfg.Security.EncryptionKey))
 	}
+	if cfg.Agent.ThinkingLevel != "low" {
+		t.Errorf("expected default thinking_level low, got %q", cfg.Agent.ThinkingLevel)
+	}
+	if cfg.Agent.ThinkingBudget != nil {
+		t.Errorf("expected default thinking_budget nil, got %v", *cfg.Agent.ThinkingBudget)
+	}
+}
+
+func TestLoad_AgentThinkingEnvOverrides(t *testing.T) {
+	t.Setenv("ZESH_AGENT_THINKING_LEVEL", "")
+	t.Setenv("ZESH_AGENT_THINKING_BUDGET", "0")
+
+	cfg, err := Load("non-existent.yaml")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Agent.ThinkingLevel != "" {
+		t.Errorf("expected empty thinking_level when env explicitly cleared, got %q", cfg.Agent.ThinkingLevel)
+	}
+	if cfg.Agent.ThinkingBudget == nil || *cfg.Agent.ThinkingBudget != 0 {
+		t.Errorf("expected thinking_budget 0, got %v", cfg.Agent.ThinkingBudget)
+	}
 }
 
 func TestLoad_WithYAMLFile(t *testing.T) {
@@ -199,6 +221,21 @@ func TestConfig_ValidationFailures(t *testing.T) {
 			name: "zero agent timeout",
 			modify: func(c *Config) {
 				c.Agent.Timeout = 0
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid agent thinking level",
+			modify: func(c *Config) {
+				c.Agent.ThinkingLevel = "turbo"
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid agent thinking budget",
+			modify: func(c *Config) {
+				b := -2
+				c.Agent.ThinkingBudget = &b
 			},
 			wantErr: true,
 		},
