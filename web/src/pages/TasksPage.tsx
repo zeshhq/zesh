@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
 import { executionsApi, tasksApi } from "@/api/endpoints";
-import type { TaskDTO } from "@/api/types";
+import type { ExecutionDTO, TaskDTO } from "@/api/types";
 import { useAuth } from "@/components/layout/AuthContext";
 import { SetupChecklistBanner } from "@/components/onboarding/SetupChecklistBanner";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,7 @@ export function TasksPage() {
   const tasks = tasksQuery.data?.tasks ?? [];
   const executions = executionsQuery.data?.executions ?? [];
 
-  const latestExecByTask = new Map<string, (typeof executions)[number]>();
+  const latestExecByTask = new Map<string, ExecutionDTO>();
   for (const ex of executions) {
     if (!latestExecByTask.has(ex.task_id)) {
       latestExecByTask.set(ex.task_id, ex);
