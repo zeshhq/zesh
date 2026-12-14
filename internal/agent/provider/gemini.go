@@ -1,11 +1,14 @@
 package provider
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,7 +16,12 @@ import (
 	"time"
 )
 
-const geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+const (
+	geminiBaseURL               = "https://generativelanguage.googleapis.com/v1beta"
+	defaultGeminiHeaderTimeout  = 3 * time.Minute
+	defaultGeminiRequestTimeout = 5 * time.Minute
+	defaultRetryBaseDelay       = 1 * time.Second
+)
 
 type geminiCallMeta struct {
 	name             string
@@ -21,13 +29,16 @@ type geminiCallMeta struct {
 }
 
 // GeminiProvider implements LLMProvider using the Google Gemini REST API with
-// native function calling support.
+// streaming responses and native function calling support.
 type GeminiProvider struct {
 	apiKey         string
 	model          string
 	baseURL        string
 	thinkingLevel  string
 	thinkingBudget *int
+	requestTimeout time.Duration
+	maxRetries     int
+	retryBaseDelay time.Duration
 	client         *http.Client
 	nextCallID     atomic.Uint64
 	mu             sync.RWMutex
@@ -47,7 +58,34 @@ func WithBaseURL(url string) Option {
 // WithHTTPClient overrides the default HTTP client.
 func WithHTTPClient(client *http.Client) Option {
 	return func(g *GeminiProvider) {
-		g.client = client
+		if client != nil {
+			g.client = client
+		}
+	}
+}
+
+// WithRequestTimeout sets the per-attempt HTTP request deadline. Zero disables the per-attempt timeout.
+func WithRequestTimeout(d time.Duration) Option {
+	return func(g *GeminiProvider) {
+		g.requestTimeout = d
+	}
+}
+
+// WithMaxRetries sets how many times transient HTTP/network failures are retried.
+func WithMaxRetries(n int) Option {
+	return func(g *GeminiProvider) {
+		if n >= 0 {
+			g.maxRetries = n
+		}
+	}
+}
+
+// WithRetryBaseDelay overrides the initial backoff delay between retries.
+func WithRetryBaseDelay(d time.Duration) Option {
+	return func(g *GeminiProvider) {
+		if d >= 0 {
+			g.retryBaseDelay = d
+		}
 	}
 }
 
@@ -66,6 +104,23 @@ func WithThinkingBudget(budget int) Option {
 	}
 }
 
+func defaultGeminiHTTPClient() *http.Client {
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: defaultGeminiHeaderTimeout,
+		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
+	// Omit Client.Timeout so long-running SSE streams are bounded by ctx / requestTimeout
+	// rather than aborting mid-response.
+	return &http.Client{Transport: transport}
+}
+
 // NewGemini creates a provider targeting the specified Gemini model.
 // apiKey must be a valid Gemini API key; model is e.g. "gemini-3.8-flash".
 func NewGemini(apiKey, model string, opts ...Option) *GeminiProvider {
@@ -76,14 +131,18 @@ func NewGemini(apiKey, model string, opts ...Option) *GeminiProvider {
 		model = "gemini-3.8-flash"
 	}
 	g := &GeminiProvider{
-		apiKey:  apiKey,
-		model:   model,
-		baseURL: geminiBaseURL,
-		client:  &http.Client{Timeout: 120 * time.Second},
-		calls:   make(map[string]geminiCallMeta),
+		apiKey:         apiKey,
+		model:          model,
+		baseURL:        geminiBaseURL,
+		requestTimeout: defaultGeminiRequestTimeout,
+		retryBaseDelay: defaultRetryBaseDelay,
+		client:         defaultGeminiHTTPClient(),
+		calls:          make(map[string]geminiCallMeta),
 	}
 	for _, opt := range opts {
-		opt(g)
+		if opt != nil {
+			opt(g)
+		}
 	}
 	return g
 }
@@ -98,29 +157,120 @@ func (g *GeminiProvider) Generate(ctx context.Context, req GenerateRequest) (*Ge
 		return nil, fmt.Errorf("marshal gemini request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", g.baseURL, g.model, g.apiKey)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", strings.TrimRight(g.baseURL, "/"), g.model)
+
+	var lastErr error
+	for attempt := 0; attempt <= g.maxRetries; attempt++ {
+		if attempt > 0 {
+			if err := waitBackoff(ctx, g.retryBaseDelay<<(attempt-1)); err != nil {
+				return nil, lastErr
+			}
+		}
+
+		resp, retryable, err := g.doAttempt(ctx, endpoint, body)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+
+	return nil, lastErr
+}
+
+func (g *GeminiProvider) doAttempt(ctx context.Context, endpoint string, body []byte) (*GenerateResponse, bool, error) {
+	attemptCtx := ctx
+	var cancel context.CancelFunc
+	if g.requestTimeout > 0 {
+		attemptCtx, cancel = context.WithTimeout(ctx, g.requestTimeout)
+		defer cancel()
+	}
+
+	httpReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("create gemini http request: %w", err)
+		return nil, false, g.sanitizeError("create gemini http request", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	// Send the API key in a header rather than the URL query string so *url.Error
+	// never leaks credentials into logs, SSE events, or database records.
+	httpReq.Header.Set("x-goog-api-key", g.apiKey)
 
 	httpResp, err := g.client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("gemini http call: %w", err)
+		return nil, ctx.Err() == nil, g.sanitizeError("gemini http call", err)
 	}
 	defer httpResp.Body.Close()
 
+	if httpResp.StatusCode != http.StatusOK {
+		respBody, readErr := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
+		if readErr != nil {
+			return nil, isRetryableStatus(httpResp.StatusCode), g.sanitizeError("read gemini error response", readErr)
+		}
+		retryable := isRetryableStatus(httpResp.StatusCode)
+		return nil, retryable, fmt.Errorf("gemini api error (status %d): %s", httpResp.StatusCode, string(respBody))
+	}
+
+	contentType := strings.ToLower(httpResp.Header.Get("Content-Type"))
+	if strings.Contains(contentType, "text/event-stream") {
+		resp, err := g.parseSSEResponse(httpResp.Body)
+		if err != nil {
+			return nil, ctx.Err() == nil && !errors.Is(err, errZeroCandidates), err
+		}
+		return resp, false, nil
+	}
+
 	respBody, err := io.ReadAll(httpResp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read gemini response body: %w", err)
+		return nil, ctx.Err() == nil, g.sanitizeError("read gemini response body", err)
 	}
 
-	if httpResp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("gemini api error (status %d): %s", httpResp.StatusCode, string(respBody))
+	trimmed := bytes.TrimSpace(respBody)
+	if bytes.HasPrefix(trimmed, []byte("data:")) {
+		resp, err := g.parseSSEResponse(bytes.NewReader(trimmed))
+		if err != nil {
+			return nil, false, err
+		}
+		return resp, false, nil
 	}
 
-	return g.parseResponse(respBody)
+	resp, err := g.parseResponse(respBody)
+	if err != nil {
+		return nil, false, err
+	}
+	return resp, false, nil
+}
+
+func (g *GeminiProvider) sanitizeError(prefix string, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if g.apiKey != "" && strings.Contains(msg, g.apiKey) {
+		msg = strings.ReplaceAll(msg, g.apiKey, "[REDACTED]")
+		return fmt.Errorf("%s: %s", prefix, msg)
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
+}
+
+func isRetryableStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
+func waitBackoff(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // --- Gemini API request/response wire types ---
@@ -266,19 +416,85 @@ func (g *GeminiProvider) buildRequest(req GenerateRequest) geminiRequest {
 	return gemReq
 }
 
+var errZeroCandidates = errors.New("gemini returned zero candidates")
+
+func (g *GeminiProvider) parseSSEResponse(r io.Reader) (*GenerateResponse, error) {
+	reader := bufio.NewReader(r)
+	resp := &GenerateResponse{}
+	sawCandidate := false
+	var dataLines []string
+
+	flush := func() error {
+		if len(dataLines) == 0 {
+			return nil
+		}
+		payload := strings.TrimSpace(strings.Join(dataLines, "\n"))
+		dataLines = nil
+		if payload == "" || payload == "[DONE]" {
+			return nil
+		}
+
+		var gemResp geminiResponse
+		if err := json.Unmarshal([]byte(payload), &gemResp); err != nil {
+			return fmt.Errorf("unmarshal gemini stream chunk: %w", err)
+		}
+		if g.appendCandidateParts(resp, &gemResp) {
+			sawCandidate = true
+		}
+		return nil
+	}
+
+	for {
+		line, err := reader.ReadString('\n')
+		if line != "" {
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				if flushErr := flush(); flushErr != nil {
+					return nil, flushErr
+				}
+			} else if strings.HasPrefix(trimmed, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(trimmed, "data:")))
+			}
+		}
+
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, g.sanitizeError("read gemini stream", err)
+		}
+	}
+
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	if !sawCandidate {
+		return nil, errZeroCandidates
+	}
+
+	return resp, nil
+}
+
 func (g *GeminiProvider) parseResponse(body []byte) (*GenerateResponse, error) {
 	var gemResp geminiResponse
 	if err := json.Unmarshal(body, &gemResp); err != nil {
 		return nil, fmt.Errorf("unmarshal gemini response: %w", err)
 	}
 
-	if len(gemResp.Candidates) == 0 {
-		return nil, fmt.Errorf("gemini returned zero candidates")
+	resp := &GenerateResponse{}
+	if !g.appendCandidateParts(resp, &gemResp) {
+		return nil, errZeroCandidates
 	}
 
-	resp := &GenerateResponse{}
-	candidate := gemResp.Candidates[0]
+	return resp, nil
+}
 
+func (g *GeminiProvider) appendCandidateParts(resp *GenerateResponse, gemResp *geminiResponse) bool {
+	if len(gemResp.Candidates) == 0 {
+		return false
+	}
+
+	candidate := gemResp.Candidates[0]
 	for _, part := range candidate.Content.Parts {
 		if part.Text != "" && !part.Thought {
 			resp.Content += part.Text
@@ -294,7 +510,7 @@ func (g *GeminiProvider) parseResponse(body []byte) (*GenerateResponse, error) {
 		}
 	}
 
-	return resp, nil
+	return true
 }
 
 func (g *GeminiProvider) rememberCall(callID, name, sig string) {

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -31,11 +34,17 @@ func TestGeminiProvider_TextResponse(t *testing.T) {
 		if r.Method != http.MethodPost {
 			t.Errorf("expected POST, got %s", r.Method)
 		}
-		if !strings.Contains(r.URL.Path, "/models/gemini-3.8-flash:generateContent") {
+		if !strings.Contains(r.URL.Path, "/models/gemini-3.8-flash:streamGenerateContent") {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		if r.URL.Query().Get("key") != "test-api-key" {
-			t.Errorf("unexpected key: %s", r.URL.Query().Get("key"))
+		if r.URL.Query().Get("alt") != "sse" {
+			t.Errorf("expected alt=sse, got %q", r.URL.Query().Get("alt"))
+		}
+		if r.URL.Query().Get("key") != "" {
+			t.Errorf("expected api key omitted from query string, got %q", r.URL.Query().Get("key"))
+		}
+		if r.Header.Get("x-goog-api-key") != "test-api-key" {
+			t.Errorf("unexpected x-goog-api-key header: %q", r.Header.Get("x-goog-api-key"))
 		}
 
 		body := `{
@@ -543,3 +552,186 @@ func TestGeminiProvider_GenerationAndThinkingConfig(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestGeminiProvider_StreamingSSEResponse(t *testing.T) {
+	ssePayload := strings.Join([]string{
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"internal thinking","thought":true}]}}]}`,
+		``,
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello, "}]}}]}`,
+		``,
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"name":"file_read","args":{"path":"go.mod"}},"thoughtSignature":"sig-stream-1"}]}}]}`,
+		``,
+		`data: {"candidates":[]}`,
+		``,
+	}, "\n")
+
+	mockClient := newTestHTTPClient(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(ssePayload)),
+		}, nil
+	})
+
+	p := provider.NewGemini("test-key", "gemini-3.8-flash", provider.WithHTTPClient(mockClient))
+	resp, err := p.Generate(context.Background(), provider.GenerateRequest{
+		Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.Content != "Hello, world!" {
+		t.Fatalf("expected concatenated non-thought content %q, got %q", "Hello, world!", resp.Content)
+	}
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "file_read" {
+		t.Fatalf("expected 1 file_read tool call, got %+v", resp.ToolCalls)
+	}
+}
+
+func TestGeminiProvider_RetryTransientErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		responses []func() (*http.Response, error)
+		wantErr   bool
+		wantCalls int
+	}{
+		{
+			name: "retries 503 and succeeds",
+			responses: []func() (*http.Response, error){
+				func() (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":"unavailable"}`)),
+					}, nil
+				},
+				func() (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]}}]}\n\n")),
+					}, nil
+				},
+			},
+			wantCalls: 2,
+		},
+		{
+			name: "retries transport error and succeeds",
+			responses: []func() (*http.Response, error){
+				func() (*http.Response, error) {
+					return nil, errors.New("temporary timeout")
+				},
+				func() (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]}}]}\n\n")),
+					}, nil
+				},
+			},
+			wantCalls: 2,
+		},
+		{
+			name: "does not retry 400",
+			responses: []func() (*http.Response, error){
+				func() (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":"bad request"}`)),
+					}, nil
+				},
+			},
+			wantErr:   true,
+			wantCalls: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			mockClient := newTestHTTPClient(func(r *http.Request) (*http.Response, error) {
+				idx := calls
+				calls++
+				if idx >= len(tt.responses) {
+					return nil, fmt.Errorf("unexpected extra call %d", idx)
+				}
+				return tt.responses[idx]()
+			})
+
+			p := provider.NewGemini(
+				"test-key",
+				"gemini-3.8-flash",
+				provider.WithHTTPClient(mockClient),
+				provider.WithMaxRetries(2),
+				provider.WithRetryBaseDelay(0),
+			)
+			resp, err := p.Generate(context.Background(), provider.GenerateRequest{
+				Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+			})
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if resp.Content != "ok" {
+					t.Fatalf("expected content %q, got %q", "ok", resp.Content)
+				}
+			}
+			if calls != tt.wantCalls {
+				t.Fatalf("expected %d calls, got %d", tt.wantCalls, calls)
+			}
+		})
+	}
+}
+
+func TestGeminiProvider_ErrorRedactsAPIKey(t *testing.T) {
+	secret := "AIzaSuperSecretTestKey12345"
+	mockClient := newTestHTTPClient(func(r *http.Request) (*http.Response, error) {
+		return nil, &url.Error{
+			Op:  "Post",
+			URL: "https://example.invalid/?key=" + secret,
+			Err: context.DeadlineExceeded,
+		}
+	})
+
+	p := provider.NewGemini(secret, "gemini-3.8-flash", provider.WithHTTPClient(mockClient))
+	_, err := p.Generate(context.Background(), provider.GenerateRequest{
+		Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked api key: %s", err.Error())
+	}
+	if !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected redacted placeholder in error: %s", err.Error())
+	}
+}
+
+func TestGeminiProvider_RequestTimeout(t *testing.T) {
+	mockClient := newTestHTTPClient(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+
+	p := provider.NewGemini(
+		"test-key",
+		"gemini-3.8-flash",
+		provider.WithHTTPClient(mockClient),
+		provider.WithRequestTimeout(15*time.Millisecond),
+	)
+	_, err := p.Generate(context.Background(), provider.GenerateRequest{
+		Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("expected timeout error, got nil")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+}
