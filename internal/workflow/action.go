@@ -130,7 +130,9 @@ func (f *CredentialAgentFactory) Build(ctx context.Context) (AgentRunner, error)
 	var llm provider.LLMProvider
 	switch providerName {
 	case credential.ProviderGemini:
-		var opts []provider.Option
+		opts := []provider.Option{
+			provider.WithMaxRetries(2),
+		}
 		if f.cfg.ThinkingBudget != nil {
 			opts = append(opts, provider.WithThinkingBudget(*f.cfg.ThinkingBudget))
 		} else if strings.TrimSpace(f.cfg.ThinkingLevel) != "" {

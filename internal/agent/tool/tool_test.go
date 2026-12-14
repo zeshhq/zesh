@@ -352,3 +352,25 @@ func TestRegistry_HasAllTools(t *testing.T) {
 	}
 }
 
+func TestFileRead_TruncatesLargeOutput(t *testing.T) {
+	largeContent := strings.Repeat("a", 150*1024)
+	sb := setupSandbox(t, map[string]string{
+		"large.txt": largeContent,
+	})
+
+	fr := &tool.FileRead{}
+	result, err := fr.Execute(context.Background(), sb, mustJSON(t, map[string]string{"path": "large.txt"}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected tool error: %s", result.Output)
+	}
+	if !strings.Contains(result.Output, "file truncated") {
+		t.Errorf("expected truncation notice, got output of length %d", len(result.Output))
+	}
+	if len(result.Output) >= len(largeContent) {
+		t.Errorf("expected output shorter than %d, got %d", len(largeContent), len(result.Output))
+	}
+}
+

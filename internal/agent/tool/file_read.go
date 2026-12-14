@@ -9,6 +9,8 @@ import (
 	"github.com/zeshhq/zesh/internal/sandbox"
 )
 
+const maxFileReadOutput = 128 * 1024 // 128KB truncation threshold
+
 // FileRead reads file contents from the sandbox, with optional line-range filtering.
 type FileRead struct{}
 
@@ -64,6 +66,10 @@ func (f *FileRead) Execute(ctx context.Context, sb sandbox.Sandbox, rawArgs json
 
 	if args.StartLine > 0 || args.EndLine > 0 {
 		content = sliceLines(content, args.StartLine, args.EndLine)
+	}
+
+	if len(content) > maxFileReadOutput {
+		content = content[:maxFileReadOutput] + "\n... (file truncated; use start_line and end_line to read specific sections)"
 	}
 
 	return &Result{Output: content}, nil
