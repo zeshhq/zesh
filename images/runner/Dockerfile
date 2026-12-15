@@ -46,6 +46,10 @@ RUN ARCH=$(dpkg --print-architecture) && \
     esac && \
     curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" | tar -C /usr/local --strip-components=1 -xJ
 
+# Install Playwright Chromium runtime and shared OS libraries for browser verification
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npx -y playwright install --with-deps chromium && chmod -R 777 /ms-playwright
+
 # Setup workspace and developer environment
 ENV GOPATH=/go
 ENV PATH=/usr/local/go/bin:/go/bin:/workspace/node_modules/.bin:$PATH

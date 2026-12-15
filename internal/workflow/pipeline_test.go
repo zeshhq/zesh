@@ -14,6 +14,7 @@ import (
 	"github.com/zeshhq/zesh/internal/agent"
 	"github.com/zeshhq/zesh/internal/agent/provider"
 	"github.com/zeshhq/zesh/internal/agent/tool"
+	"github.com/zeshhq/zesh/internal/artifact"
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
 	"github.com/zeshhq/zesh/internal/db/gen"
@@ -28,6 +29,8 @@ type pipelineHarness struct {
 	execution   gen.Execution
 	steps       map[uuid.UUID]gen.ExecutionStep
 	stepOrder   []uuid.UUID
+	artifacts   []gen.Artifact
+	artStore    artifact.Store
 	queries     *db.MockQuerier
 	sandboxes   *customSandboxManager
 	vcsProvider *vcs.MockProvider
@@ -39,6 +42,11 @@ func newPipelineHarness(t *testing.T) *pipelineHarness {
 	taskID := uuid.New()
 	execID := uuid.New()
 	userID := uuid.New()
+
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
 
 	h := &pipelineHarness{
 		task: gen.Task{
@@ -56,7 +64,8 @@ func newPipelineHarness(t *testing.T) *pipelineHarness {
 			WorkflowID: "code-to-pr",
 			Status:     StatusPending,
 		},
-		steps: make(map[uuid.UUID]gen.ExecutionStep),
+		steps:    make(map[uuid.UUID]gen.ExecutionStep),
+		artStore: artStore,
 	}
 	h.sandboxes = &customSandboxManager{
 		createFn: func(_ context.Context, _ sandbox.CreateOpts) (sandbox.Sandbox, error) {
@@ -173,6 +182,23 @@ func newPipelineHarness(t *testing.T) *pipelineHarness {
 			h.steps[arg.ID] = s
 			return s, nil
 		},
+		CreateArtifactFunc: func(_ context.Context, arg gen.CreateArtifactParams) (gen.Artifact, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			rec := gen.Artifact{
+				ID:          uuid.New(),
+				ExecutionID: arg.ExecutionID,
+				StepID:      arg.StepID,
+				Type:        arg.Type,
+				Name:        arg.Name,
+				Path:        arg.Path,
+				SizeBytes:   arg.SizeBytes,
+				MimeType:    arg.MimeType,
+				CreatedAt:   pgtype.Timestamptz{Time: time.Now(), Valid: true},
+			}
+			h.artifacts = append(h.artifacts, rec)
+			return rec, nil
+		},
 	}
 
 	h.vcsProvider = &vcs.MockProvider{
@@ -213,6 +239,10 @@ func TestNewPipeline_PanicsOnNilDeps(t *testing.T) {
 	sm := sandbox.NewMockManager()
 	vp := &vcs.MockProvider{}
 	af := AgentFactoryFunc(func(context.Context) (AgentRunner, error) { return nil, nil })
+	as, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
 
 	assertPanics := func(name string, fn func()) {
 		t.Helper()
@@ -225,16 +255,19 @@ func TestNewPipeline_PanicsOnNilDeps(t *testing.T) {
 	}
 
 	assertPanics("nil queries", func() {
-		NewPipeline(nil, sm, vp, af, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
+		NewPipeline(nil, sm, vp, af, as, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
 	})
 	assertPanics("nil sandboxes", func() {
-		NewPipeline(q, nil, vp, af, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
+		NewPipeline(q, nil, vp, af, as, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
 	})
 	assertPanics("nil vcs", func() {
-		NewPipeline(q, sm, nil, af, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
+		NewPipeline(q, sm, nil, af, as, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
 	})
 	assertPanics("nil agent factory", func() {
-		NewPipeline(q, sm, vp, nil, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
+		NewPipeline(q, sm, vp, nil, as, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
+	})
+	assertPanics("nil artifact store", func() {
+		NewPipeline(q, sm, vp, af, nil, config.SandboxConfig{}, config.AgentConfig{}, config.WorkflowConfig{})
 	})
 }
 
@@ -353,6 +386,7 @@ func TestPipeline_Execute_HappyPathWithVerification(t *testing.T) {
 		h.sandboxes,
 		h.vcsProvider,
 		agentFactory,
+		h.artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -451,6 +485,7 @@ func TestPipeline_Execute_SkipsVerifyWhenEmpty(t *testing.T) {
 		AgentFactoryFunc(func(context.Context) (AgentRunner, error) {
 			return agent.NewEngine(llm, tool.NewRegistry(), cfg.Agent), nil
 		}),
+		h.artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -500,6 +535,7 @@ func TestPipeline_Execute_VerificationFailureTearsDownSandboxAndHaltsPR(t *testi
 		AgentFactoryFunc(func(context.Context) (AgentRunner, error) {
 			return agent.NewEngine(llm, tool.NewRegistry(), cfg.Agent), nil
 		}),
+		h.artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -552,6 +588,7 @@ func TestPipeline_Execute_PanicRecoveryRunsCleanup(t *testing.T) {
 		h.sandboxes,
 		h.vcsProvider,
 		panickingFactory,
+		h.artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -600,6 +637,7 @@ func TestPipeline_Execute_ContextCancellationRunsDetachedCleanup(t *testing.T) {
 		h.sandboxes,
 		h.vcsProvider,
 		cancellingFactory,
+		h.artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -637,6 +675,7 @@ func TestPipeline_Execute_SkipsAlreadyTerminalExecution(t *testing.T) {
 			t.Fatal("agent factory should not be called for completed execution")
 			return nil, nil
 		}),
+		h.artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -666,6 +705,7 @@ func TestPipeline_Execute_CreateBoxStartFailureStillStopsSandbox(t *testing.T) {
 		startFailMgr,
 		h.vcsProvider,
 		AgentFactoryFunc(func(context.Context) (AgentRunner, error) { return nil, nil }),
+		h.artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -733,6 +773,7 @@ func TestPipeline_EmitsPipelineAndAgentEvents(t *testing.T) {
 		h.sandboxes,
 		h.vcsProvider,
 		factory,
+		h.artStore,
 		config.SandboxConfig{RunnerImage: "zesh/runner-base:latest", Timeout: time.Minute},
 		config.AgentConfig{Timeout: time.Minute},
 		config.WorkflowConfig{DraftPR: true, CleanupTimeout: 5 * time.Second},
@@ -786,6 +827,7 @@ func TestPipeline_CancelRegistryInterruptsExecution(t *testing.T) {
 		h.sandboxes,
 		h.vcsProvider,
 		factory,
+		h.artStore,
 		config.SandboxConfig{RunnerImage: "zesh/runner-base:latest", Timeout: time.Minute},
 		config.AgentConfig{Timeout: time.Minute},
 		config.WorkflowConfig{CleanupTimeout: 5 * time.Second},

@@ -32,6 +32,7 @@ type Config struct {
 	Queue    QueueConfig    `yaml:"queue"`
 	Workflow WorkflowConfig `yaml:"workflow"`
 	Auth     AuthConfig     `yaml:"auth"`
+	Webhook  WebhookConfig  `yaml:"webhook"`
 }
 
 type AppConfig struct {
@@ -87,9 +88,18 @@ type QueueConfig struct {
 }
 
 type WorkflowConfig struct {
-	VerifyCommand  string        `yaml:"verify_command"`
-	DraftPR        bool          `yaml:"draft_pr"`
-	CleanupTimeout time.Duration `yaml:"cleanup_timeout"`
+	VerifyCommand     string        `yaml:"verify_command"`
+	PlaywrightEnabled bool          `yaml:"playwright_enabled"`
+	PlaywrightCommand string        `yaml:"playwright_command"`
+	DraftPR           bool          `yaml:"draft_pr"`
+	CleanupTimeout    time.Duration `yaml:"cleanup_timeout"`
+}
+
+type WebhookConfig struct {
+	GitHubSecret    string `yaml:"-"`
+	TriggerLabel    string `yaml:"trigger_label"`
+	TriggerMention  string `yaml:"trigger_mention"`
+	TriggerAssignee string `yaml:"trigger_assignee"`
 }
 
 type AuthConfig struct {
@@ -146,15 +156,22 @@ func DefaultConfig() *Config {
 			SoftStopTimeout: 15 * time.Second,
 		},
 		Workflow: WorkflowConfig{
-			VerifyCommand:  "",
-			DraftPR:        true,
-			CleanupTimeout: 30 * time.Second,
+			VerifyCommand:     "",
+			PlaywrightEnabled: true,
+			PlaywrightCommand: "npx playwright test --reporter=json",
+			DraftPR:           true,
+			CleanupTimeout:    30 * time.Second,
 		},
 		Auth: AuthConfig{
 			GitHubCallbackURL: "http://localhost:8080/api/v1/auth/github/callback",
 			SessionTTL:        7 * 24 * time.Hour,
 			CookieSecure:      false,
 			DevAuthEnabled:    true,
+		},
+		Webhook: WebhookConfig{
+			TriggerLabel:    "zesh",
+			TriggerMention:  "@zesh",
+			TriggerAssignee: "zesh",
 		},
 	}
 }
@@ -285,11 +302,30 @@ func applyEnvOverrides(cfg *Config) error {
 	if val := getEnv("ZESH_WORKFLOW_VERIFY_COMMAND", ""); val != "" {
 		cfg.Workflow.VerifyCommand = val
 	}
+	if val, ok := getEnvBool("ZESH_WORKFLOW_PLAYWRIGHT_ENABLED"); ok {
+		cfg.Workflow.PlaywrightEnabled = val
+	}
+	if val := getEnv("ZESH_WORKFLOW_PLAYWRIGHT_COMMAND", ""); val != "" {
+		cfg.Workflow.PlaywrightCommand = val
+	}
 	if val, ok := getEnvBool("ZESH_WORKFLOW_DRAFT_PR"); ok {
 		cfg.Workflow.DraftPR = val
 	}
 	if val, ok := getEnvInt("ZESH_WORKFLOW_CLEANUP_TIMEOUT_SECONDS"); ok {
 		cfg.Workflow.CleanupTimeout = time.Duration(val) * time.Second
+	}
+
+	if val := getEnv("GITHUB_WEBHOOK_SECRET", ""); val != "" {
+		cfg.Webhook.GitHubSecret = val
+	}
+	if val := getEnv("ZESH_WEBHOOK_TRIGGER_LABEL", ""); val != "" {
+		cfg.Webhook.TriggerLabel = val
+	}
+	if val := getEnv("ZESH_WEBHOOK_TRIGGER_MENTION", ""); val != "" {
+		cfg.Webhook.TriggerMention = val
+	}
+	if val := getEnv("ZESH_WEBHOOK_TRIGGER_ASSIGNEE", ""); val != "" {
+		cfg.Webhook.TriggerAssignee = val
 	}
 
 	if val := getEnv("GITHUB_CLIENT_ID", ""); val != "" {

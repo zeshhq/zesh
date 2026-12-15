@@ -2,12 +2,15 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/zeshhq/zesh/internal/artifact"
 	"github.com/zeshhq/zesh/internal/auth"
 	"github.com/zeshhq/zesh/internal/db/gen"
 	"github.com/zeshhq/zesh/internal/queue"
@@ -19,11 +22,12 @@ const sseKeepaliveInterval = 15 * time.Second
 
 // ExecutionHandler serves REST and real-time SSE streaming endpoints for executions.
 type ExecutionHandler struct {
-	queries  gen.Querier
-	tx       Transactor
-	enqueuer queue.Enqueuer
-	broker   *sse.Broker
-	canceler ExecutionCanceler
+	queries   gen.Querier
+	tx        Transactor
+	enqueuer  queue.Enqueuer
+	broker    *sse.Broker
+	canceler  ExecutionCanceler
+	artifacts artifact.Store
 }
 
 // NewExecutionHandler constructs an ExecutionHandler with all mandatory dependencies.
@@ -33,6 +37,7 @@ func NewExecutionHandler(
 	enqueuer queue.Enqueuer,
 	broker *sse.Broker,
 	canceler ExecutionCanceler,
+	artifacts artifact.Store,
 ) *ExecutionHandler {
 	if queries == nil {
 		panic("handler: queries cannot be nil")
@@ -49,12 +54,16 @@ func NewExecutionHandler(
 	if canceler == nil {
 		panic("handler: execution canceler cannot be nil")
 	}
+	if artifacts == nil {
+		panic("handler: artifact store cannot be nil")
+	}
 	return &ExecutionHandler{
-		queries:  queries,
-		tx:       tx,
-		enqueuer: enqueuer,
-		broker:   broker,
-		canceler: canceler,
+		queries:   queries,
+		tx:        tx,
+		enqueuer:  enqueuer,
+		broker:    broker,
+		canceler:  canceler,
+		artifacts: artifacts,
 	}
 }
 
@@ -394,4 +403,44 @@ func isTerminalStatus(status string) bool {
 
 func isTerminalEvent(eventType string) bool {
 	return eventType == "execution.completed" || eventType == "execution.failed" || eventType == "execution.cancelled"
+}
+
+// GetArtifact streams the raw bytes of a persisted execution artifact.
+func (h *ExecutionHandler) GetArtifact(w http.ResponseWriter, r *http.Request) {
+	artifactID, err := parseUUIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "invalid artifact id")
+		return
+	}
+
+	rec, err := h.queries.GetArtifactByID(r.Context(), artifactID)
+	if err != nil {
+		if isNotFound(err) {
+			writeError(w, http.StatusNotFound, "not_found", "artifact not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "get_artifact_failed", "failed to fetch artifact metadata")
+		return
+	}
+
+	data, err := h.artifacts.Get(r.Context(), rec.Path)
+	if err != nil {
+		if errors.Is(err, artifact.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "artifact content not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "read_artifact_failed", "failed to read artifact content")
+		return
+	}
+
+	contentType := "application/octet-stream"
+	if rec.MimeType.Valid && rec.MimeType.String != "" {
+		contentType = rec.MimeType.String
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filepath.Base(rec.Name)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }

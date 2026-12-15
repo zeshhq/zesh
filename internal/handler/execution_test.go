@@ -15,7 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/zeshhq/zesh/internal/artifact"
 	"github.com/zeshhq/zesh/internal/auth"
+	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
 	"github.com/zeshhq/zesh/internal/db/gen"
 	"github.com/zeshhq/zesh/internal/queue"
@@ -93,7 +95,11 @@ func TestExecutionHandler_StreamEvents_LiveAndTerminal(t *testing.T) {
 		},
 	}
 
-	h := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{})
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
+	h := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{}, artStore)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/executions/{id}/events", h.StreamEvents)
@@ -181,9 +187,13 @@ func TestExecutionHandler_Cancel_RunningAndPending(t *testing.T) {
 	}
 
 	// Active in-process execution returns 202 Accepted.
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
 	hActive := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{
 		cancelFn: func(id uuid.UUID) bool { return id == execID },
-	})
+	}, artStore)
 	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/executions/"+execID.String()+"/cancel", nil)
 	req1.SetPathValue("id", execID.String())
 	req1 = req1.WithContext(auth.WithUser(req1.Context(), user))
@@ -200,7 +210,7 @@ func TestExecutionHandler_Cancel_RunningAndPending(t *testing.T) {
 	queries.GetExecutionByIDFunc = func(context.Context, uuid.UUID) (gen.Execution, error) {
 		return gen.Execution{ID: execID, TaskID: taskID, Status: workflow.StatusPending}, nil
 	}
-	hQueued := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{})
+	hQueued := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{}, artStore)
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/executions/"+execID.String()+"/cancel", nil)
 	req2.SetPathValue("id", execID.String())
 	req2 = req2.WithContext(auth.WithUser(req2.Context(), user))
@@ -235,7 +245,11 @@ func TestExecutionHandler_Retry(t *testing.T) {
 		},
 	}
 
-	h := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{})
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
+	h := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{}, artStore)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/executions/"+execID.String()+"/retry", nil)
 	req.SetPathValue("id", execID.String())
 	rr := httptest.NewRecorder()
@@ -251,5 +265,51 @@ func TestExecutionHandler_Retry(t *testing.T) {
 	}
 	if body["execution_id"] == "" {
 		t.Fatal("expected new execution_id in retry response")
+	}
+}
+
+func TestExecutionHandler_GetArtifact(t *testing.T) {
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
+	payload := []byte("\x89PNG\r\n\x1a\nfake-image")
+	relPath, err := artStore.Save(context.Background(), "exec-42", "screenshot.png", payload)
+	if err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+
+	artID := uuid.New()
+	queries := &db.MockQuerier{
+		GetArtifactByIDFunc: func(_ context.Context, id uuid.UUID) (gen.Artifact, error) {
+			if id != artID {
+				return gen.Artifact{}, pgx.ErrNoRows
+			}
+			return gen.Artifact{
+				ID:       artID,
+				Name:     "screenshot.png",
+				Path:     relPath,
+				MimeType: pgtype.Text{String: "image/png", Valid: true},
+			}, nil
+		},
+	}
+
+	broker := sse.NewBroker()
+	defer broker.Close()
+	h := NewExecutionHandler(queries, &mockTransactor{queries: queries}, &queue.MockEnqueuer{}, broker, &mockCanceler{}, artStore)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+artID.String(), nil)
+	req.SetPathValue("id", artID.String())
+	rr := httptest.NewRecorder()
+	h.GetArtifact(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type = %q, want image/png", ct)
+	}
+	if rr.Body.String() != string(payload) {
+		t.Fatalf("body mismatch")
 	}
 }

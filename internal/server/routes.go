@@ -20,6 +20,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /auth/github/callback", s.authH.HandleGitHubCallback)
 	api.HandleFunc("POST /auth/dev/login", s.authH.HandleDevLogin)
 	api.HandleFunc("POST /auth/logout", s.authH.HandleLogout)
+	api.HandleFunc("POST /webhooks/github", s.webhookH.HandleGitHub)
 
 	authed := api.Group("", s.authMW.RequireAuth)
 	authed.HandleFunc("GET /auth/me", s.authH.HandleMe)
@@ -34,6 +35,7 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /executions/{id}/cancel", s.execH.Cancel, s.authMW.RequireRole(auth.RoleMember))
 	authed.HandleFunc("POST /executions/{id}/retry", s.execH.Retry, s.authMW.RequireRole(auth.RoleMember))
 	authed.HandleFunc("GET /executions/{id}/events", s.execH.StreamEvents, s.authMW.RequireRole(auth.RoleViewer))
+	authed.HandleFunc("GET /artifacts/{id}", s.execH.GetArtifact, s.authMW.RequireRole(auth.RoleViewer))
 
 	admin := authed.Group("", s.authMW.RequireRole(auth.RoleAdmin))
 	admin.HandleFunc("GET /credentials", s.credH.List)

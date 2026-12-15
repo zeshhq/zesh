@@ -1,4 +1,4 @@
-.PHONY: build web-install web-build run dev test test-cover compose-up compose-down compose-logs tidy clean sqlc-generate runner-image
+.PHONY: build web-install web-build run dev test test-cover compose-up compose-down compose-logs prod-up prod-down docker-build tidy clean sqlc-generate runner-image
 
 # Default binary output
 BINARY=bin/zesh
@@ -54,6 +54,18 @@ sqlc-generate:
 # Build the runner sandbox Docker image
 runner-image:
 	docker build -t zesh/runner-base:latest -f images/runner/Dockerfile .
+
+# Build the production Zesh multi-stage Docker image
+docker-build:
+	docker build -t zesh/zesh:latest -f Dockerfile .
+
+# Start production stack (Zesh + PostgreSQL 16)
+prod-up:
+	docker compose -f docker-compose.prod.yml up -d --build
+
+# Stop production stack
+prod-down:
+	docker compose -f docker-compose.prod.yml down
 
 # Format and tidy Go module dependencies
 tidy:

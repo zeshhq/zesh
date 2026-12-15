@@ -17,6 +17,7 @@ import (
 	"github.com/zeshhq/zesh/internal/agent"
 	"github.com/zeshhq/zesh/internal/agent/provider"
 	"github.com/zeshhq/zesh/internal/agent/tool"
+	"github.com/zeshhq/zesh/internal/artifact"
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
 	"github.com/zeshhq/zesh/internal/db/gen"
@@ -198,6 +199,10 @@ func TestLiveQueueAndPipelineIntegration(t *testing.T) {
 		},
 	}
 
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore failed: %v", err)
+	}
 	llm := provider.NewMock([]provider.MockStep{{Content: "Implemented requested change."}})
 	pipeline := workflow.NewPipeline(
 		database.Queries(),
@@ -206,6 +211,7 @@ func TestLiveQueueAndPipelineIntegration(t *testing.T) {
 		workflow.AgentFactoryFunc(func(context.Context) (workflow.AgentRunner, error) {
 			return agent.NewEngine(llm, tool.NewRegistry(), cfg.Agent), nil
 		}),
+		artStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -415,6 +421,7 @@ func TestLiveQueue_FailureAndStopAndCancelIntegration(t *testing.T) {
 				}
 			}}, nil
 		}),
+		mustLocalArtifactStore(t),
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -586,4 +593,13 @@ func (m *liveTestSandboxManager) Sandboxes() []*sandbox.MockSandbox {
 	out := make([]*sandbox.MockSandbox, len(m.sandboxes))
 	copy(out, m.sandboxes)
 	return out
+}
+
+func mustLocalArtifactStore(t *testing.T) artifact.Store {
+	t.Helper()
+	store, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore failed: %v", err)
+	}
+	return store
 }
