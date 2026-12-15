@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/zeshhq/zesh/internal/agent"
 	"github.com/zeshhq/zesh/internal/agent/provider"
 	"github.com/zeshhq/zesh/internal/agent/tool"
@@ -40,23 +41,17 @@ const (
 
 // ExecutionState carries mutable runtime context shared across sequential pipeline stages.
 type ExecutionState struct {
-	Task      gen.Task
-	Execution gen.Execution
-	Sandbox   sandbox.Sandbox
-	CloneAuth vcs.CloneAuth
-	RepoDir   string
-	Branch    string
-	AgentRes  *agent.RunResult
-	VerifyRes *VerifyResult
-	PR        *vcs.PRDetails
-}
-
-// VerifyResult captures the outcome of running the verification command inside the sandbox.
-type VerifyResult struct {
-	Command  string `json:"command"`
-	ExitCode int    `json:"exit_code"`
-	Stdout   string `json:"stdout,omitempty"`
-	Stderr   string `json:"stderr,omitempty"`
+	Task          gen.Task
+	Execution     gen.Execution
+	CurrentStepID uuid.UUID
+	Sandbox       sandbox.Sandbox
+	CloneAuth     vcs.CloneAuth
+	RepoDir       string
+	Branch        string
+	AgentRes      *agent.RunResult
+	VerifyRes     *VerifyResult
+	Artifacts     []gen.Artifact
+	PR            *vcs.PRDetails
 }
 
 // StepResult represents the outcome of a single pipeline action.
@@ -310,49 +305,6 @@ func (a *runAgentAction) Run(ctx context.Context, state *ExecutionState) (*StepR
 	return &StepResult{Output: output}, nil
 }
 
-type verifyAction struct {
-	command string
-}
-
-func (a *verifyAction) ID() string { return StepVerifyChanges }
-
-func (a *verifyAction) Run(ctx context.Context, state *ExecutionState) (*StepResult, error) {
-	cmd := strings.TrimSpace(a.command)
-	if cmd == "" {
-		return &StepResult{
-			Skipped: true,
-			Output: map[string]any{
-				"reason": "no verification command configured",
-			},
-		}, nil
-	}
-
-	execRes, err := state.Sandbox.Exec(ctx, []string{"sh", "-c", cmd}, sandbox.ExecOpts{
-		WorkingDir: state.RepoDir,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("run verification command %q: %w", cmd, err)
-	}
-
-	verifyRes := &VerifyResult{
-		Command:  cmd,
-		ExitCode: execRes.ExitCode,
-		Stdout:   truncateOutput(execRes.Stdout, 4096),
-		Stderr:   truncateOutput(execRes.Stderr, 4096),
-	}
-	state.VerifyRes = verifyRes
-
-	if execRes.ExitCode != 0 {
-		detail := strings.TrimSpace(verifyRes.Stderr)
-		if detail == "" {
-			detail = strings.TrimSpace(verifyRes.Stdout)
-		}
-		return &StepResult{Output: verifyRes}, fmt.Errorf("verification command %q exited with status %d: %s", cmd, execRes.ExitCode, detail)
-	}
-
-	return &StepResult{Output: verifyRes}, nil
-}
-
 type deliverPRAction struct {
 	vcs     vcs.Provider
 	draftPR bool
@@ -469,7 +421,17 @@ func buildPRBody(state *ExecutionState) string {
 	}
 
 	if state.VerifyRes != nil {
-		fmt.Fprintf(&b, "## Verification\n- Command: `%s` (exit code %d)\n\n", state.VerifyRes.Command, state.VerifyRes.ExitCode)
+		b.WriteString("## Verification\n")
+		if state.VerifyRes.Command != "" {
+			fmt.Fprintf(&b, "- Command: `%s` (exit code %d)\n", state.VerifyRes.Command, state.VerifyRes.ExitCode)
+		}
+		if state.VerifyRes.PlaywrightDetected && state.VerifyRes.PlaywrightExitCode != nil {
+			fmt.Fprintf(&b, "- Playwright: `%s` (exit code %d)\n", state.VerifyRes.PlaywrightCommand, *state.VerifyRes.PlaywrightExitCode)
+		}
+		if len(state.VerifyRes.Artifacts) > 0 {
+			fmt.Fprintf(&b, "- Captured artifacts: %d\n", len(state.VerifyRes.Artifacts))
+		}
+		b.WriteString("\n")
 	}
 
 	fmt.Fprintf(&b, "_Executed by Zesh (`%s`)._", state.Execution.ID.String())

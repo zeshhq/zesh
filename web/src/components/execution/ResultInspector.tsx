@@ -186,9 +186,20 @@ export function ResultInspector({
                     </div>
                   </div>
                 </div>
-                <span className="font-mono text-slate-400">
-                  {(art.size_bytes / 1024).toFixed(1)} KB
-                </span>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono text-slate-400">
+                    {(art.size_bytes / 1024).toFixed(1)} KB
+                  </span>
+                  <a
+                    href={`/api/v1/artifacts/${art.id}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 font-mono text-[11px] text-slate-300 transition-colors hover:border-emerald-500/40 hover:text-emerald-300"
+                  >
+                    Open
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
               </div>
             ))}
           </div>

@@ -1,0 +1,16 @@
+.git
+.github
+.vscode
+.agents
+.codex
+.env
+.env.*
+!.env.example
+bin/
+data/
+tmp/
+coverage.out
+web/node_modules
+web/dist
+plans/
+*.log

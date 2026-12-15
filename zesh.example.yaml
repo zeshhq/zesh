@@ -45,6 +45,8 @@ queue:
 
 workflow:
   verify_command: ""
+  playwright_enabled: true
+  playwright_command: "npx playwright test --reporter=json"
   draft_pr: true
   cleanup_timeout: 30s
 
@@ -54,4 +56,9 @@ auth:
   session_ttl: 168h
   cookie_secure: false
   dev_auth_enabled: true
+
+webhook:
+  trigger_label: zesh
+  trigger_mention: "@zesh"
+  trigger_assignee: zesh
 

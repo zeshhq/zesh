@@ -28,6 +28,7 @@ type Server struct {
 	execH      *handler.ExecutionHandler
 	credH      *handler.CredentialHandler
 	orgH       *handler.OrganizationHandler
+	webhookH   *handler.WebhookHandler
 	httpServer *http.Server
 }
 
@@ -41,6 +42,7 @@ func New(
 	execH *handler.ExecutionHandler,
 	credH *handler.CredentialHandler,
 	orgH *handler.OrganizationHandler,
+	webhookH *handler.WebhookHandler,
 ) *Server {
 	if db == nil {
 		panic("server: database pinger cannot be nil")
@@ -63,16 +65,20 @@ func New(
 	if orgH == nil {
 		panic("server: organization handler cannot be nil")
 	}
+	if webhookH == nil {
+		panic("server: webhook handler cannot be nil")
+	}
 
 	s := &Server{
-		cfg:    cfg,
-		db:     db,
-		authMW: authMW,
-		authH:  authH,
-		taskH:  taskH,
-		execH:  execH,
-		credH:  credH,
-		orgH:   orgH,
+		cfg:      cfg,
+		db:       db,
+		authMW:   authMW,
+		authH:    authH,
+		taskH:    taskH,
+		execH:    execH,
+		credH:    credH,
+		orgH:     orgH,
+		webhookH: webhookH,
 	}
 
 	s.httpServer = &http.Server{

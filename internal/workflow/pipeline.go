@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/zeshhq/zesh/internal/agent"
+	"github.com/zeshhq/zesh/internal/artifact"
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db/gen"
 	"github.com/zeshhq/zesh/internal/integration/vcs"
@@ -64,6 +65,7 @@ type Pipeline struct {
 	sandboxes    sandbox.Manager
 	vcs          vcs.Provider
 	agents       AgentFactory
+	artifacts    artifact.Store
 	sandboxCfg   config.SandboxConfig
 	agentCfg     config.AgentConfig
 	workflowCfg  config.WorkflowConfig
@@ -81,6 +83,7 @@ func NewPipeline(
 	sandboxes sandbox.Manager,
 	vcsProvider vcs.Provider,
 	agentFactory AgentFactory,
+	artifactStore artifact.Store,
 	sandboxCfg config.SandboxConfig,
 	agentCfg config.AgentConfig,
 	workflowCfg config.WorkflowConfig,
@@ -98,12 +101,16 @@ func NewPipeline(
 	if agentFactory == nil {
 		panic("workflow: agent factory cannot be nil")
 	}
+	if artifactStore == nil {
+		panic("workflow: artifact store cannot be nil")
+	}
 
 	p := &Pipeline{
 		queries:     queries,
 		sandboxes:   sandboxes,
 		vcs:         vcsProvider,
 		agents:      agentFactory,
+		artifacts:   artifactStore,
 		sandboxCfg:  sandboxCfg,
 		agentCfg:    agentCfg,
 		workflowCfg: workflowCfg,
@@ -118,7 +125,7 @@ func NewPipeline(
 		&createBoxAction{queries: queries, sandboxes: sandboxes, cfg: sandboxCfg},
 		&checkoutAction{vcs: vcsProvider},
 		&runAgentAction{factory: agentFactory, timeout: agentCfg.Timeout, eventSink: p.eventSink, pipelineSink: p.pipelineSink},
-		&verifyAction{command: workflowCfg.VerifyCommand},
+		&verifyAction{queries: queries, artifacts: artifactStore, cfg: workflowCfg},
 		&deliverPRAction{vcs: vcsProvider, draftPR: workflowCfg.DraftPR},
 	}
 	p.cleanup = &cleanupAction{}
@@ -232,6 +239,7 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 
 		step := stepsByID[action.ID()]
 		activeStep = &step
+		state.CurrentStepID = step.ID
 
 		if _, stepErr := p.queries.UpdateExecutionCurrentStep(ctx, gen.UpdateExecutionCurrentStepParams{
 			ID:          exec.ID,
@@ -552,6 +560,9 @@ func buildResultSummary(state *ExecutionState, status string, execErr error) map
 		if state.AgentRes.FinalAnswer != "" {
 			summary["final_answer"] = state.AgentRes.FinalAnswer
 		}
+	}
+	if len(state.Artifacts) > 0 {
+		summary["artifacts_count"] = len(state.Artifacts)
 	}
 	if state.PR != nil {
 		summary["pr_number"] = state.PR.Number

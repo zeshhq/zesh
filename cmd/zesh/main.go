@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zeshhq/zesh/internal/artifact"
 	"github.com/zeshhq/zesh/internal/auth"
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
@@ -67,6 +68,11 @@ func run() error {
 		return fmt.Errorf("initialize security cipher: %w", err)
 	}
 
+	artifactStore, err := artifact.NewLocalStore(cfg.Storage)
+	if err != nil {
+		return fmt.Errorf("initialize artifact store: %w", err)
+	}
+
 	credStore := credential.NewStore(database.Queries(), cipher)
 	vcsProvider := ghvcs.NewClient(credStore)
 	agentFactory := workflow.NewCredentialAgentFactory(cfg.Agent, credStore)
@@ -80,6 +86,7 @@ func run() error {
 		sandboxMgr,
 		vcsProvider,
 		agentFactory,
+		artifactStore,
 		cfg.Sandbox,
 		cfg.Agent,
 		cfg.Workflow,
@@ -114,7 +121,7 @@ func run() error {
 		}
 	}()
 
-	srv := buildServer(cfg, database, queueClient, credStore, sseBroker, cancelReg)
+	srv := buildServer(cfg, database, queueClient, credStore, sseBroker, cancelReg, artifactStore)
 
 	serverErr := make(chan error, 1)
 	go func() {
@@ -150,6 +157,7 @@ func buildServer(
 	credStore credential.Resolver,
 	broker *sse.Broker,
 	cancels *workflow.CancelRegistry,
+	artifactStore artifact.Store,
 ) *server.Server {
 	sessions := auth.NewSessionManager(cfg.Security, cfg.Auth)
 	ghOAuth := auth.NewOAuthGitHubClient(cfg.Auth)
@@ -157,9 +165,10 @@ func buildServer(
 	authH := auth.NewHandler(cfg.Auth, cfg.App.Env, sessions, database.Queries(), ghOAuth)
 
 	taskH := handler.NewTaskHandler(database.Queries(), database, enqueuer)
-	execH := handler.NewExecutionHandler(database.Queries(), database, enqueuer, broker, cancels)
+	execH := handler.NewExecutionHandler(database.Queries(), database, enqueuer, broker, cancels, artifactStore)
 	credH := handler.NewCredentialHandler(credStore)
 	orgH := handler.NewOrganizationHandler(database.Queries(), cfg)
+	webhookH := handler.NewWebhookHandler(cfg.Webhook, database.Queries(), database, enqueuer)
 
-	return server.New(cfg.Server, database, authMW, authH, taskH, execH, credH, orgH)
+	return server.New(cfg.Server, database, authMW, authH, taskH, execH, credH, orgH, webhookH)
 }

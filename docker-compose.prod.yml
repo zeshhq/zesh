@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: zesh-postgres-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-zesh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-zesh}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-zesh} -d ${POSTGRES_DB:-zesh}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  zesh:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${ZESH_IMAGE:-zesh/zesh:latest}
+    container_name: zesh-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      ZESH_ENV: production
+      PORT: "8080"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-zesh}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-zesh}?sslmode=disable
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY (64 hex chars) must be set}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET (min 32 chars) must be set}
+      ARTIFACTS_DIR: /data/artifacts
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-zesh/runner-base:latest}
+      ZESH_SERVER_ALLOWED_ORIGINS: ${ZESH_SERVER_ALLOWED_ORIGINS:-http://localhost:8080}
+      ZESH_AUTH_COOKIE_SECURE: ${ZESH_AUTH_COOKIE_SECURE:-false}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-http://localhost:8080/api/v1/auth/github/callback}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      ZESH_WEBHOOK_TRIGGER_LABEL: ${ZESH_WEBHOOK_TRIGGER_LABEL:-zesh}
+      ZESH_WEBHOOK_TRIGGER_MENTION: ${ZESH_WEBHOOK_TRIGGER_MENTION:-@zesh}
+      ZESH_WEBHOOK_TRIGGER_ASSIGNEE: ${ZESH_WEBHOOK_TRIGGER_ASSIGNEE:-zesh}
+      ZESH_AGENT_PROVIDER: ${ZESH_AGENT_PROVIDER:-gemini}
+      ZESH_AGENT_MODEL: ${ZESH_AGENT_MODEL:-gemini-3.8-flash}
+      ZESH_AGENT_API_KEY: ${ZESH_AGENT_API_KEY:-}
+      ZESH_WORKFLOW_VERIFY_COMMAND: ${ZESH_WORKFLOW_VERIFY_COMMAND:-}
+      ZESH_WORKFLOW_PLAYWRIGHT_ENABLED: ${ZESH_WORKFLOW_PLAYWRIGHT_ENABLED:-true}
+      ZESH_WORKFLOW_DRAFT_PR: ${ZESH_WORKFLOW_DRAFT_PR:-true}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - zesh_artifacts:/data/artifacts
+
+volumes:
+  pgdata:
+  zesh_artifacts:

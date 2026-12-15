@@ -7,12 +7,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/zeshhq/zesh/internal/artifact"
 	"github.com/zeshhq/zesh/internal/auth"
 	"github.com/zeshhq/zesh/internal/config"
 	"github.com/zeshhq/zesh/internal/db"
@@ -54,6 +56,10 @@ func newTestServer(pinger Pinger) *Server {
 	authH := auth.NewHandler(cfg.Auth, cfg.App.Env, sm, queries, &auth.MockGitHubClient{})
 	broker := sse.NewBroker()
 	tx := &noopTransactor{queries: queries}
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: os.TempDir()})
+	if err != nil {
+		panic(err)
+	}
 
 	return New(
 		config.ServerConfig{
@@ -68,9 +74,10 @@ func newTestServer(pinger Pinger) *Server {
 		mw,
 		authH,
 		handler.NewTaskHandler(queries, tx, &queue.MockEnqueuer{}),
-		handler.NewExecutionHandler(queries, tx, &queue.MockEnqueuer{}, broker, workflow.NewCancelRegistry()),
+		handler.NewExecutionHandler(queries, tx, &queue.MockEnqueuer{}, broker, workflow.NewCancelRegistry(), artStore),
 		handler.NewCredentialHandler(&credential.MockResolver{}),
 		handler.NewOrganizationHandler(queries, cfg),
+		handler.NewWebhookHandler(cfg.Webhook, queries, tx, &queue.MockEnqueuer{}),
 	)
 }
 
@@ -81,7 +88,7 @@ func TestNew_PanicsOnNilDB(t *testing.T) {
 		}
 	}()
 
-	_ = New(config.ServerConfig{}, nil, nil, nil, nil, nil, nil, nil)
+	_ = New(config.ServerConfig{}, nil, nil, nil, nil, nil, nil, nil, nil)
 }
 
 func TestHealthEndpoint(t *testing.T) {
@@ -262,6 +269,10 @@ func TestEndToEnd_AuthAndTaskCreationFlow(t *testing.T) {
 	tx := &noopTransactor{queries: queries}
 	broker := sse.NewBroker()
 	defer broker.Close()
+	artStore, err := artifact.NewLocalStore(config.StorageConfig{ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
 
 	srv := New(
 		cfg.Server,
@@ -269,9 +280,10 @@ func TestEndToEnd_AuthAndTaskCreationFlow(t *testing.T) {
 		mw,
 		authH,
 		handler.NewTaskHandler(queries, tx, &queue.MockEnqueuer{}),
-		handler.NewExecutionHandler(queries, tx, &queue.MockEnqueuer{}, broker, workflow.NewCancelRegistry()),
+		handler.NewExecutionHandler(queries, tx, &queue.MockEnqueuer{}, broker, workflow.NewCancelRegistry(), artStore),
 		handler.NewCredentialHandler(&credential.MockResolver{}),
 		handler.NewOrganizationHandler(queries, cfg),
+		handler.NewWebhookHandler(cfg.Webhook, queries, tx, &queue.MockEnqueuer{}),
 	)
 
 	// Unauthenticated POST /api/v1/tasks returns 401.
