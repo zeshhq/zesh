@@ -194,7 +194,7 @@ func sanitizeRelPath(p string) (string, error) {
 		return "", ErrInvalidPath
 	}
 	normalized := strings.ReplaceAll(trimmed, "\\", "/")
-	normalized = strings.TrimPrefix(normalized, "/")
+	normalized = strings.TrimLeft(normalized, "/")
 	cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(normalized)))
 	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 		return "", ErrInvalidPath

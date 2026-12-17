@@ -37,6 +37,26 @@ type Store interface {
 	List(ctx context.Context, executionID string) ([]Meta, error)
 }
 
+// knownMIMETypes provides deterministic MIME mappings for common artifact
+// extensions so detection does not vary across host OS /etc/mime.types tables
+// or break in minimal container images without a system MIME database.
+var knownMIMETypes = map[string]string{
+	".png":   "image/png",
+	".jpg":   "image/jpeg",
+	".jpeg":  "image/jpeg",
+	".webp":  "image/webp",
+	".gif":   "image/gif",
+	".webm":  "video/webm",
+	".json":  "application/json",
+	".xml":   "application/xml",
+	".html":  "text/html",
+	".log":   "text/plain",
+	".txt":   "text/plain",
+	".diff":  "text/plain",
+	".patch": "text/plain",
+	".zip":   "application/zip",
+}
+
 // DetectTypeAndMIME infers the database artifact type and MIME content type from
 // the file name and payload bytes.
 func DetectTypeAndMIME(name string, data []byte) (artifactType, mimeType string) {
@@ -61,7 +81,11 @@ func DetectTypeAndMIME(name string, data []byte) (artifactType, mimeType string)
 	}
 
 	if ext != "" {
-		mimeType = mime.TypeByExtension(ext)
+		if known, ok := knownMIMETypes[ext]; ok {
+			mimeType = known
+		} else {
+			mimeType = mime.TypeByExtension(ext)
+		}
 	}
 	if mimeType == "" && len(data) > 0 {
 		mimeType = http.DetectContentType(data)
