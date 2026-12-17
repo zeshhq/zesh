@@ -23,8 +23,12 @@ export function deriveSetupProgress(
     (c) => c.provider === "github_app" || c.provider === "github_pat",
   );
   const hasAIProvider =
-    credentials.some((c) => c.provider === "gemini" || c.provider === "openai") ||
-    Boolean(settings?.agent_api_key_configured);
+    credentials.some(
+      (c) =>
+        c.provider === "gemini" ||
+        c.provider === "openai" ||
+        c.provider === "anthropic",
+    ) || Boolean(settings?.agent_api_key_configured);
   const hasFirstTask = taskCount > 0;
   const completedCount = [hasGitHub, hasAIProvider, hasFirstTask].filter(Boolean).length;
 

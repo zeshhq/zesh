@@ -63,7 +63,7 @@ func (h *CredentialHandler) Create(w http.ResponseWriter, r *http.Request) {
 	)
 
 	switch provider {
-	case credential.ProviderGemini, "openai":
+	case credential.ProviderGemini, "openai", "anthropic":
 		if strings.TrimSpace(req.Secret) == "" {
 			writeError(w, http.StatusBadRequest, "validation_error", "secret is required")
 			return

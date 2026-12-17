@@ -318,6 +318,7 @@ func TestE2E_WebhookToPlaywrightVerifiedPR(t *testing.T) {
 		handler.NewCredentialHandler(&credential.MockResolver{}),
 		handler.NewOrganizationHandler(queries, cfg),
 		handler.NewWebhookHandler(cfg.Webhook, queries, tx, enqueuer),
+		handler.NewVCSHandler(&vcs.MockDiscoveryProvider{}, &credential.MockResolver{}, false),
 	)
 
 	webhookPayload, _ := json.Marshal(map[string]any{

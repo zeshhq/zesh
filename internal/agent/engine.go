@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -148,12 +149,14 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) *RunResult {
 				"llm_duration_ms", llmDur.Milliseconds(),
 				"error", err,
 			)
-			e.emit(req.EventListener, Event{
-				Type:      EventFailed,
-				Iteration: i,
-				Timestamp: time.Now(),
-				Error:     err.Error(),
-			})
+			if !errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
+				e.emit(req.EventListener, Event{
+					Type:      EventFailed,
+					Iteration: i,
+					Timestamp: time.Now(),
+					Error:     err.Error(),
+				})
+			}
 			return &RunResult{
 				Status:     RunStatusFailed,
 				Error:      fmt.Sprintf("provider error at iteration %d: %s", i, err),

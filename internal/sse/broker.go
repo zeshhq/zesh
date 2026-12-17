@@ -10,7 +10,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const defaultSubscriberBuffer = 64
+const (
+	defaultSubscriberBuffer = 64
+	maxHistoryPerExecution  = 250
+	maxTrackedExecutions    = 64
+)
 
 // Event represents a real-time execution event distributed to SSE subscribers.
 type Event struct {
@@ -29,19 +33,23 @@ type subscriber struct {
 	closed bool
 }
 
-// Broker provides thread-safe, non-blocking in-memory pub/sub for execution events.
+// Broker provides thread-safe, non-blocking in-memory pub/sub for execution events
+// along with a bounded replay buffer so late-joining clients do not miss agent activity.
 type Broker struct {
-	mu     sync.RWMutex
-	subs   map[uuid.UUID]map[uint64]*subscriber
-	nextID uint64
-	seq    atomic.Uint64
-	closed bool
+	mu           sync.RWMutex
+	subs         map[uuid.UUID]map[uint64]*subscriber
+	history      map[uuid.UUID][]Event
+	historyOrder []uuid.UUID
+	nextID       uint64
+	seq          atomic.Uint64
+	closed       bool
 }
 
 // NewBroker creates a ready-to-use SSE event broker.
 func NewBroker() *Broker {
 	return &Broker{
-		subs: make(map[uuid.UUID]map[uint64]*subscriber),
+		subs:    make(map[uuid.UUID]map[uint64]*subscriber),
+		history: make(map[uuid.UUID][]Event),
 	}
 }
 
@@ -107,12 +115,26 @@ func (b *Broker) Publish(event Event) {
 		event.ID = strconv.FormatUint(b.seq.Add(1), 10)
 	}
 
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
 	if b.closed {
 		return
 	}
+
+	if _, exists := b.history[event.ExecutionID]; !exists {
+		if len(b.historyOrder) >= maxTrackedExecutions {
+			evict := b.historyOrder[0]
+			b.historyOrder = b.historyOrder[1:]
+			delete(b.history, evict)
+		}
+		b.historyOrder = append(b.historyOrder, event.ExecutionID)
+	}
+	buf := append(b.history[event.ExecutionID], event)
+	if len(buf) > maxHistoryPerExecution {
+		buf = buf[len(buf)-maxHistoryPerExecution:]
+	}
+	b.history[event.ExecutionID] = buf
 
 	execSubs := b.subs[event.ExecutionID]
 	for _, sub := range execSubs {
@@ -129,6 +151,20 @@ func (b *Broker) Publish(event Event) {
 			)
 		}
 	}
+}
+
+// History returns a snapshot of buffered events for an execution in emission order.
+func (b *Broker) History(executionID uuid.UUID) []Event {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	buf := b.history[executionID]
+	if len(buf) == 0 {
+		return nil
+	}
+	out := make([]Event, len(buf))
+	copy(out, buf)
+	return out
 }
 
 // SubscriberCount returns the number of active subscribers for an execution.

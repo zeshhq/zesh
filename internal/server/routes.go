@@ -21,9 +21,16 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /auth/dev/login", s.authH.HandleDevLogin)
 	api.HandleFunc("POST /auth/logout", s.authH.HandleLogout)
 	api.HandleFunc("POST /webhooks/github", s.webhookH.HandleGitHub)
+	api.HandleFunc("GET /vcs/github/manifest/callback", s.vcsH.ManifestCallback)
+	api.HandleFunc("GET /vcs/github/install/callback", s.vcsH.InstallCallback)
 
 	authed := api.Group("", s.authMW.RequireAuth)
 	authed.HandleFunc("GET /auth/me", s.authH.HandleMe)
+
+	authed.HandleFunc("GET /vcs/status", s.vcsH.Status, s.authMW.RequireRole(auth.RoleViewer))
+	authed.HandleFunc("GET /vcs/repositories", s.vcsH.ListRepositories, s.authMW.RequireRole(auth.RoleViewer))
+	authed.HandleFunc("GET /vcs/repositories/{owner}/{repo}/branches", s.vcsH.ListBranches, s.authMW.RequireRole(auth.RoleViewer))
+	authed.HandleFunc("GET /vcs/repositories/{owner}/{repo}/issues", s.vcsH.ListIssues, s.authMW.RequireRole(auth.RoleViewer))
 
 	authed.HandleFunc("POST /tasks", s.taskH.Create, s.authMW.RequireRole(auth.RoleMember))
 	authed.HandleFunc("GET /tasks", s.taskH.List, s.authMW.RequireRole(auth.RoleViewer))
@@ -41,6 +48,7 @@ func (s *Server) routes() http.Handler {
 	admin.HandleFunc("GET /credentials", s.credH.List)
 	admin.HandleFunc("POST /credentials", s.credH.Create)
 	admin.HandleFunc("DELETE /credentials/{id}", s.credH.Delete)
+	admin.HandleFunc("GET /vcs/github/manifest-config", s.vcsH.ManifestConfig)
 	admin.HandleFunc("GET /users", s.orgH.ListUsers)
 	admin.HandleFunc("GET /settings", s.orgH.GetSettings)
 

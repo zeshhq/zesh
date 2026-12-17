@@ -267,15 +267,22 @@ func (p *Pipeline) Execute(ctx context.Context, executionID uuid.UUID) (err erro
 			if res != nil {
 				output = res.Output
 			}
-			_ = p.completeStep(cleanupCtx, step.ID, StatusFailed, output, stepErr.Error())
+			isCancelled := errors.Is(stepErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+			failedStatus := StatusFailed
+			stepErrMsg := stepErr.Error()
+			if isCancelled {
+				failedStatus = StatusCancelled
+				stepErrMsg = ""
+			}
+			_ = p.completeStep(cleanupCtx, step.ID, failedStatus, output, stepErrMsg)
 			cancel()
 			p.emitPipelineEvent(Event{
 				ExecutionID: exec.ID,
-				Type:        "step.failed",
+				Type:        "step." + failedStatus,
 				StepID:      action.ID(),
-				Status:      StatusFailed,
+				Status:      failedStatus,
 				Data: map[string]any{
-					"error":  stepErr.Error(),
+					"error":  stepErrMsg,
 					"output": output,
 				},
 			})
@@ -446,8 +453,8 @@ func (p *Pipeline) finalizeExecution(ctx context.Context, state *ExecutionState,
 			status = StatusCancelled
 		} else {
 			status = StatusFailed
+			errText = textValue(execErr.Error())
 		}
-		errText = textValue(execErr.Error())
 	}
 
 	var prURL pgtype.Text

@@ -21,6 +21,7 @@ import (
 	"github.com/zeshhq/zesh/internal/db/gen"
 	"github.com/zeshhq/zesh/internal/handler"
 	"github.com/zeshhq/zesh/internal/integration/credential"
+	"github.com/zeshhq/zesh/internal/integration/vcs"
 	"github.com/zeshhq/zesh/internal/queue"
 	"github.com/zeshhq/zesh/internal/sse"
 	"github.com/zeshhq/zesh/internal/workflow"
@@ -78,6 +79,7 @@ func newTestServer(pinger Pinger) *Server {
 		handler.NewCredentialHandler(&credential.MockResolver{}),
 		handler.NewOrganizationHandler(queries, cfg),
 		handler.NewWebhookHandler(cfg.Webhook, queries, tx, &queue.MockEnqueuer{}),
+		handler.NewVCSHandler(&vcs.MockDiscoveryProvider{}, &credential.MockResolver{}, false),
 	)
 }
 
@@ -88,7 +90,7 @@ func TestNew_PanicsOnNilDB(t *testing.T) {
 		}
 	}()
 
-	_ = New(config.ServerConfig{}, nil, nil, nil, nil, nil, nil, nil, nil)
+	_ = New(config.ServerConfig{}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 }
 
 func TestHealthEndpoint(t *testing.T) {
@@ -284,6 +286,7 @@ func TestEndToEnd_AuthAndTaskCreationFlow(t *testing.T) {
 		handler.NewCredentialHandler(&credential.MockResolver{}),
 		handler.NewOrganizationHandler(queries, cfg),
 		handler.NewWebhookHandler(cfg.Webhook, queries, tx, &queue.MockEnqueuer{}),
+		handler.NewVCSHandler(&vcs.MockDiscoveryProvider{}, &credential.MockResolver{}, false),
 	)
 
 	// Unauthenticated POST /api/v1/tasks returns 401.

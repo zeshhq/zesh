@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/layout/AppShell";
 import { useAuth } from "./components/layout/AuthContext";
 import { ExecutionDetailPage } from "./pages/ExecutionDetailPage";
@@ -80,6 +80,26 @@ export function App() {
             <RequireAdmin>
               <SettingsPage />
             </RequireAdmin>
+          }
+        />
+        <Route
+          path="*"
+          element={
+            <div className="mx-auto flex max-w-md flex-col items-center justify-center space-y-3 px-6 py-24 text-center">
+              <div className="font-mono text-xs uppercase tracking-wider text-slate-500">
+                404
+              </div>
+              <h1 className="text-lg font-semibold text-white">Page not found</h1>
+              <p className="text-sm text-slate-400">
+                The page you requested does not exist in this workspace.
+              </p>
+              <Link
+                to="/tasks"
+                className="inline-flex items-center rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                Back to Tasks
+              </Link>
+            </div>
           }
         />
       </Route>

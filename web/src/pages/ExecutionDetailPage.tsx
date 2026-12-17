@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, RotateCcw, Square } from "lucide-react";
+import { ArrowLeft, Check, Copy, RotateCcw, Square } from "lucide-react";
 import { executionsApi } from "@/api/endpoints";
 import { AgentTimeline } from "@/components/execution/AgentTimeline";
 import { PipelineStepper } from "@/components/execution/PipelineStepper";
@@ -12,12 +12,53 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { isTerminalStatus, useExecutionSSE } from "@/hooks/useExecutionSSE";
 import { cn, formatDuration } from "@/lib/utils";
 
+function CopyValue({ value, display }: { value: string; display?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Ignore clipboard errors in restricted contexts.
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      title={`Copy ${value}`}
+      className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-slate-200 transition-colors hover:text-emerald-300"
+    >
+      <span className="truncate">{display ?? value}</span>
+      {copied ? (
+        <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+      ) : (
+        <Copy className="h-3 w-3 shrink-0 text-slate-500" />
+      )}
+    </button>
+  );
+}
+
 export function ExecutionDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState<"stream" | "result">("stream");
+
+  const fromPath =
+    (location.state as { from?: string } | null)?.from === "/executions"
+      ? "/executions"
+      : "/tasks";
+  const backLabel = fromPath === "/executions" ? "Executions" : "Tasks";
+
+  const [activeTab, setActiveTab] = useState<"stream" | "result">("result");
+  const [tabInitialized, setTabInitialized] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [, setClockTick] = useState(0);
 
   const execQuery = useQuery({
     queryKey: ["execution", id],
@@ -36,8 +77,34 @@ export function ExecutionDetailPage() {
     },
   );
 
+  useEffect(() => {
+    setTabInitialized(false);
+    setCancelling(false);
+  }, [id]);
+
+  useEffect(() => {
+    if (!live.execution || tabInitialized) return;
+    setActiveTab(isTerminalStatus(live.execution.status) ? "result" : "stream");
+    setTabInitialized(true);
+  }, [live.execution, tabInitialized]);
+
+  useEffect(() => {
+    if (!live.execution || isTerminalStatus(live.execution.status)) {
+      setCancelling(false);
+      return;
+    }
+    const timer = window.setInterval(() => setClockTick((t) => t + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [live.execution?.status]);
+
   const cancelMutation = useMutation({
     mutationFn: () => executionsApi.cancel(id!),
+    onMutate: () => {
+      setCancelling(true);
+    },
+    onError: () => {
+      setCancelling(false);
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["execution", id] });
     },
@@ -47,7 +114,7 @@ export function ExecutionDetailPage() {
     mutationFn: () => executionsApi.retry(id!),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ["executions"] });
-      navigate(`/executions/${res.execution_id}`);
+      navigate(`/executions/${res.execution_id}`, { state: { from: fromPath } });
     },
   });
 
@@ -67,11 +134,14 @@ export function ExecutionDetailPage() {
             ? execQuery.error.message
             : "Execution not found."}
         </p>
-        <Link to="/tasks">
-          <Button variant="secondary" size="sm">
-            Back to Tasks
-          </Button>
-        </Link>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => navigate(fromPath)}
+        >
+          Back to {backLabel}
+        </Button>
       </div>
     );
   }
@@ -84,17 +154,20 @@ export function ExecutionDetailPage() {
   const branch = execution.result_summary?.branch;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 px-6 py-7">
+    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6 sm:py-7">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-5">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2.5">
-            <Link to="/tasks">
-              <Button variant="secondary" size="sm">
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Tasks
-              </Button>
-            </Link>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate(fromPath)}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {backLabel}
+            </Button>
             <StatusBadge status={execution.status} />
             {task && (
               <span className="font-mono text-xs text-slate-400">
@@ -135,18 +208,22 @@ export function ExecutionDetailPage() {
 
           {canMutate && !terminal && (
             <Button
+              type="button"
               variant="danger"
               size="sm"
-              disabled={cancelMutation.isPending}
+              disabled={cancelMutation.isPending || cancelling}
               onClick={() => cancelMutation.mutate()}
             >
               <Square className="h-3.5 w-3.5" />
-              {cancelMutation.isPending ? "Cancelling..." : "Cancel Run"}
+              {cancelMutation.isPending || cancelling
+                ? "Stopping..."
+                : "Cancel Run"}
             </Button>
           )}
 
           {canMutate && terminal && (
             <Button
+              type="button"
               variant="secondary"
               size="sm"
               disabled={retryMutation.isPending}
@@ -172,6 +249,18 @@ export function ExecutionDetailPage() {
       <div className="flex items-center gap-1 border-b border-border-subtle">
         <button
           type="button"
+          onClick={() => setActiveTab("result")}
+          className={cn(
+            "cursor-pointer border-b-2 px-4 py-2.5 text-sm font-medium transition-colors",
+            activeTab === "result"
+              ? "border-emerald-400 text-white"
+              : "border-transparent text-slate-400 hover:text-slate-200",
+          )}
+        >
+          Result &amp; Verification
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab("stream")}
           className={cn(
             "cursor-pointer border-b-2 px-4 py-2.5 text-sm font-medium transition-colors",
@@ -182,18 +271,6 @@ export function ExecutionDetailPage() {
         >
           Live Agent Stream
         </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("result")}
-          className={cn(
-            "cursor-pointer border-b-2 px-4 py-2.5 text-sm font-medium transition-colors",
-            activeTab === "result"
-              ? "border-emerald-400 text-white"
-              : "border-transparent text-slate-400 hover:text-slate-200",
-          )}
-        >
-          Result &amp; Verification Inspector
-        </button>
       </div>
 
       {activeTab === "stream" ? (
@@ -203,6 +280,7 @@ export function ExecutionDetailPage() {
               feed={live.feed}
               connected={live.connected}
               status={execution.status}
+              currentStep={execution.current_step}
             />
           </div>
 
@@ -211,27 +289,37 @@ export function ExecutionDetailPage() {
               <h2 className="font-mono text-xs uppercase tracking-wider text-slate-400">
                 Execution Context
               </h2>
-              <dl className="space-y-2 text-xs">
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-400">Execution ID</dt>
-                  <dd className="truncate font-mono text-slate-200">
-                    {execution.id.slice(0, 13)}...
+              <dl className="space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="shrink-0 text-slate-400">Execution ID</dt>
+                  <dd className="min-w-0">
+                    <CopyValue
+                      value={execution.id}
+                      display={`${execution.id.slice(0, 12)}…`}
+                    />
                   </dd>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-400">Sandbox</dt>
-                  <dd className="truncate font-mono text-slate-200">
-                    {execution.sandbox_id ?? "—"}
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="shrink-0 text-slate-400">Sandbox</dt>
+                  <dd className="min-w-0">
+                    {execution.sandbox_id ? (
+                      <CopyValue
+                        value={execution.sandbox_id}
+                        display={`${execution.sandbox_id.slice(0, 12)}…`}
+                      />
+                    ) : (
+                      <span className="font-mono text-slate-500">—</span>
+                    )}
                   </dd>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-400">Workflow</dt>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="shrink-0 text-slate-400">Workflow</dt>
                   <dd className="font-mono text-slate-200">
                     {execution.workflow_id}
                   </dd>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-400">Duration</dt>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="shrink-0 text-slate-400">Duration</dt>
                   <dd className="font-mono text-slate-200">
                     {formatDuration(execution.started_at, execution.finished_at)}
                   </dd>

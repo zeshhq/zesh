@@ -50,6 +50,8 @@ export interface ExecutionResultSummary {
 export interface ExecutionDTO {
   id: string;
   task_id: string;
+  task_title?: string;
+  repo_full_name?: string;
   workflow_id: string;
   status: ExecutionStatus;
   current_step?: string;
@@ -153,10 +155,56 @@ export interface DevLoginPayload {
 
 export interface CreateCredentialPayload {
   name: string;
-  provider: "gemini" | "openai" | "github_pat" | "github_app";
+  provider: "gemini" | "openai" | "anthropic" | "github_pat" | "github_app";
   key_id?: string;
   secret?: string;
   app_id?: number;
   installation_id?: number;
   private_key_pem?: string;
+}
+
+export interface VCSConnectionStatusDTO {
+  connected: boolean;
+  method?: string;
+  account_login?: string;
+  account_type?: string;
+  avatar_url?: string;
+  app_slug?: string;
+  install_url?: string;
+  repo_count: number;
+  error?: string;
+}
+
+export interface VCSRepositoryDTO {
+  full_name: string;
+  name: string;
+  owner: string;
+  description?: string;
+  private: boolean;
+  default_branch: string;
+  language?: string;
+  html_url: string;
+  open_issues: number;
+  pushed_at?: string;
+}
+
+export interface VCSBranchDTO {
+  name: string;
+  protected: boolean;
+  is_default: boolean;
+}
+
+export interface VCSIssueDTO {
+  number: number;
+  title: string;
+  body?: string;
+  html_url: string;
+  state: string;
+  author?: string;
+  labels?: string[];
+}
+
+export interface GitHubManifestConfigDTO {
+  action_url: string;
+  manifest: string;
 }

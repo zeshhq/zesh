@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -81,8 +82,25 @@ func (h *ExecutionHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dtos := make([]executionDTO, 0, len(execs))
+	taskCache := make(map[string]gen.Task, len(execs))
 	for _, e := range execs {
-		dtos = append(dtos, toExecutionDTO(e))
+		dto := toExecutionDTO(e)
+		key := e.TaskID.String()
+		t, ok := taskCache[key]
+		if !ok {
+			if fetched, err := h.queries.GetTaskByID(r.Context(), e.TaskID); err == nil {
+				t = fetched
+				taskCache[key] = fetched
+				ok = true
+			}
+		}
+		if ok {
+			title := t.Title
+			repo := t.RepoFullName
+			dto.TaskTitle = &title
+			dto.RepoFullName = &repo
+		}
+		dtos = append(dtos, dto)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -201,7 +219,7 @@ func (h *ExecutionHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 
 	cancelled, err := h.queries.CancelExecution(r.Context(), gen.CancelExecutionParams{
 		ID:           exec.ID,
-		ErrorMessage: pgtype.Text{String: "cancelled by user", Valid: true},
+		ErrorMessage: pgtype.Text{Valid: false},
 	})
 	if err != nil {
 		if isNotFound(err) {
@@ -323,10 +341,11 @@ func (h *ExecutionHandler) StreamEvents(w http.ResponseWriter, r *http.Request) 
 	// Clear the server-level write timeout so long-lived SSE streams stay open.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
-	// Subscribe before writing the initial snapshot so events emitted right after
-	// reading from Postgres are not missed.
+	// Subscribe and capture buffered history before writing the initial snapshot so
+	// events emitted right after reading from Postgres or prior to joining are not missed.
 	eventsCh, unsubscribe := h.broker.Subscribe(exec.ID)
 	defer unsubscribe()
+	history := h.broker.History(exec.ID)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -353,6 +372,22 @@ func (h *ExecutionHandler) StreamEvents(w http.ResponseWriter, r *http.Request) 
 	}
 	flusher.Flush()
 
+	seenIDs := make(map[string]struct{}, len(history))
+	for _, ev := range history {
+		if !strings.HasPrefix(ev.Type, "agent.") {
+			continue
+		}
+		if ev.ID != "" {
+			seenIDs[ev.ID] = struct{}{}
+		}
+		if err := writeSSEEvent(w, ev); err != nil {
+			return
+		}
+	}
+	if len(seenIDs) > 0 {
+		flusher.Flush()
+	}
+
 	if isTerminalStatus(exec.Status) {
 		return
 	}
@@ -367,6 +402,12 @@ func (h *ExecutionHandler) StreamEvents(w http.ResponseWriter, r *http.Request) 
 		case ev, open := <-eventsCh:
 			if !open {
 				return
+			}
+			if ev.ID != "" {
+				if _, dup := seenIDs[ev.ID]; dup {
+					continue
+				}
+				seenIDs[ev.ID] = struct{}{}
 			}
 			if err := writeSSEEvent(w, ev); err != nil {
 				return
