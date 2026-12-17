@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -413,8 +414,11 @@ func containsMention(text, mention string) bool {
 		start := offset + idx
 		end := start + len(lowerMention)
 
-		validStart := start == 0 || !isHandleChar(rune(lowerText[start-1]))
-		validEnd := end == len(lowerText) || !isHandleChar(rune(lowerText[end]))
+		prevRune, _ := utf8.DecodeLastRuneInString(lowerText[:start])
+		nextRune, _ := utf8.DecodeRuneInString(lowerText[end:])
+
+		validStart := start == 0 || !isHandleChar(prevRune)
+		validEnd := end == len(lowerText) || !isHandleChar(nextRune)
 		if validStart && validEnd {
 			return true
 		}

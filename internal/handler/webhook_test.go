@@ -242,6 +242,12 @@ func TestContainsMention(t *testing.T) {
 	if !containsMention("@ZESH take a look", "@zesh") {
 		t.Fatal("expected case-insensitive mention to match")
 	}
+	if !containsMention("🚀@zesh🎉", "@zesh") {
+		t.Fatal("expected mention surrounded by multi-byte punctuation/emoji to match")
+	}
+	if containsMention("café@zesh", "@zesh") {
+		t.Fatal("expected mention preceded by non-ASCII letter not to match")
+	}
 	if containsMention("email user@zeshhq.com", "@zesh") {
 		t.Fatal("expected partial handle in email not to match")
 	}

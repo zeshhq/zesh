@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
-	"path/filepath"
+	"path"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -440,7 +441,10 @@ func (h *ExecutionHandler) GetArtifact(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filepath.Base(rec.Name)))
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	if disposition := mime.FormatMediaType("inline", map[string]string{"filename": path.Base(rec.Name)}); disposition != "" {
+		w.Header().Set("Content-Disposition", disposition)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }

@@ -29,7 +29,7 @@ var playwrightArtifactPatterns = []string{
 	"*.jpg",
 	"*.jpeg",
 	"*.webm",
-	"trace.zip",
+	"*trace.zip",
 	"playwright-report.json",
 }
 

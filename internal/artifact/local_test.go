@@ -96,19 +96,23 @@ func TestDetectTypeAndMIME(t *testing.T) {
 	tests := []struct {
 		name     string
 		file     string
+		data     []byte
 		wantType string
 		wantMIME string
 	}{
 		{name: "png screenshot", file: "test-results/home.png", wantType: TypeScreenshot, wantMIME: "image/png"},
 		{name: "playwright report", file: "playwright-report.json", wantType: TypeTestReport, wantMIME: "application/json"},
 		{name: "verification log", file: "verify.log", wantType: TypeLog, wantMIME: "text/plain"},
-		{name: "git diff", file: "changes.diff", wantType: TypeDiff, wantMIME: "application/octet-stream"},
+		{name: "git diff", file: "changes.diff", wantType: TypeDiff, wantMIME: "text/plain"},
+		{name: "git patch", file: "changes.patch", wantType: TypeDiff, wantMIME: "text/plain"},
 		{name: "trace zip", file: "trace.zip", wantType: TypeOther, wantMIME: "application/zip"},
+		{name: "webm video", file: "video.webm", wantType: TypeOther, wantMIME: "video/webm"},
+		{name: "unknown extension fallback", file: "artifact.zeshbin", wantType: TypeOther, wantMIME: "application/octet-stream"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotType, gotMIME := DetectTypeAndMIME(tt.file, nil)
+			gotType, gotMIME := DetectTypeAndMIME(tt.file, tt.data)
 			if gotType != tt.wantType {
 				t.Errorf("type = %q, want %q", gotType, tt.wantType)
 			}

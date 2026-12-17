@@ -309,6 +309,12 @@ func TestExecutionHandler_GetArtifact(t *testing.T) {
 	if ct := rr.Header().Get("Content-Type"); ct != "image/png" {
 		t.Fatalf("Content-Type = %q, want image/png", ct)
 	}
+	if csp := rr.Header().Get("Content-Security-Policy"); csp != "sandbox" {
+		t.Fatalf("Content-Security-Policy = %q, want sandbox", csp)
+	}
+	if cd := rr.Header().Get("Content-Disposition"); cd != "inline; filename=screenshot.png" {
+		t.Fatalf("Content-Disposition = %q, want inline; filename=screenshot.png", cd)
+	}
 	if rr.Body.String() != string(payload) {
 		t.Fatalf("body mismatch")
 	}
