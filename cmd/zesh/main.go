@@ -121,7 +121,7 @@ func run() error {
 		}
 	}()
 
-	srv := buildServer(cfg, database, queueClient, credStore, sseBroker, cancelReg, artifactStore)
+	srv := buildServer(cfg, database, queueClient, credStore, vcsProvider, sseBroker, cancelReg, artifactStore)
 
 	serverErr := make(chan error, 1)
 	go func() {
@@ -155,6 +155,7 @@ func buildServer(
 	database *db.DB,
 	enqueuer queue.Enqueuer,
 	credStore credential.Resolver,
+	vcsDiscovery *ghvcs.Client,
 	broker *sse.Broker,
 	cancels *workflow.CancelRegistry,
 	artifactStore artifact.Store,
@@ -169,6 +170,7 @@ func buildServer(
 	credH := handler.NewCredentialHandler(credStore)
 	orgH := handler.NewOrganizationHandler(database.Queries(), cfg)
 	webhookH := handler.NewWebhookHandler(cfg.Webhook, database.Queries(), database, enqueuer)
+	vcsH := handler.NewVCSHandler(vcsDiscovery, credStore, cfg.Auth.CookieSecure)
 
-	return server.New(cfg.Server, database, authMW, authH, taskH, execH, credH, orgH, webhookH)
+	return server.New(cfg.Server, database, authMW, authH, taskH, execH, credH, orgH, webhookH, vcsH)
 }

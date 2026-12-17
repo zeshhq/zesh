@@ -39,3 +39,49 @@ func (m *MockProvider) GetFileContents(ctx context.Context, repoFullName, ref, p
 	}
 	return nil, nil
 }
+
+// MockDiscoveryProvider is a deterministic test double implementing DiscoveryProvider.
+type MockDiscoveryProvider struct {
+	CheckConnectionFunc     func(ctx context.Context) (*ConnectionStatus, error)
+	ListRepositoriesFunc    func(ctx context.Context, query string) ([]Repository, error)
+	ListBranchesFunc        func(ctx context.Context, repoFullName string) ([]Branch, error)
+	ListIssuesFunc          func(ctx context.Context, repoFullName, query string) ([]Issue, error)
+	CompleteAppManifestFunc func(ctx context.Context, code string) (*ManifestAppCredentials, error)
+}
+
+var _ DiscoveryProvider = (*MockDiscoveryProvider)(nil)
+
+func (m *MockDiscoveryProvider) CheckConnection(ctx context.Context) (*ConnectionStatus, error) {
+	if m.CheckConnectionFunc != nil {
+		return m.CheckConnectionFunc(ctx)
+	}
+	return &ConnectionStatus{Connected: false}, nil
+}
+
+func (m *MockDiscoveryProvider) ListRepositories(ctx context.Context, query string) ([]Repository, error) {
+	if m.ListRepositoriesFunc != nil {
+		return m.ListRepositoriesFunc(ctx, query)
+	}
+	return []Repository{}, nil
+}
+
+func (m *MockDiscoveryProvider) ListBranches(ctx context.Context, repoFullName string) ([]Branch, error) {
+	if m.ListBranchesFunc != nil {
+		return m.ListBranchesFunc(ctx, repoFullName)
+	}
+	return []Branch{}, nil
+}
+
+func (m *MockDiscoveryProvider) ListIssues(ctx context.Context, repoFullName, query string) ([]Issue, error) {
+	if m.ListIssuesFunc != nil {
+		return m.ListIssuesFunc(ctx, repoFullName, query)
+	}
+	return []Issue{}, nil
+}
+
+func (m *MockDiscoveryProvider) CompleteAppManifest(ctx context.Context, code string) (*ManifestAppCredentials, error) {
+	if m.CompleteAppManifestFunc != nil {
+		return m.CompleteAppManifestFunc(ctx, code)
+	}
+	return &ManifestAppCredentials{}, nil
+}

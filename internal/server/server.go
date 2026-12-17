@@ -29,6 +29,7 @@ type Server struct {
 	credH      *handler.CredentialHandler
 	orgH       *handler.OrganizationHandler
 	webhookH   *handler.WebhookHandler
+	vcsH       *handler.VCSHandler
 	httpServer *http.Server
 }
 
@@ -43,6 +44,7 @@ func New(
 	credH *handler.CredentialHandler,
 	orgH *handler.OrganizationHandler,
 	webhookH *handler.WebhookHandler,
+	vcsH *handler.VCSHandler,
 ) *Server {
 	if db == nil {
 		panic("server: database pinger cannot be nil")
@@ -68,6 +70,9 @@ func New(
 	if webhookH == nil {
 		panic("server: webhook handler cannot be nil")
 	}
+	if vcsH == nil {
+		panic("server: vcs handler cannot be nil")
+	}
 
 	s := &Server{
 		cfg:      cfg,
@@ -79,6 +84,7 @@ func New(
 		credH:    credH,
 		orgH:     orgH,
 		webhookH: webhookH,
+		vcsH:     vcsH,
 	}
 
 	s.httpServer = &http.Server{

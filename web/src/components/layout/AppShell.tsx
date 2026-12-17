@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ClipboardList,
+  Command,
   LogOut,
   Menu,
   Plus,
@@ -13,14 +14,29 @@ import {
   X,
 } from "lucide-react";
 import { executionsApi, healthApi } from "@/api/endpoints";
+import { QuickCreateTaskModal } from "@/components/tasks/QuickCreateTaskModal";
 import { useSetupStatus } from "@/hooks/useSetupStatus";
 import { cn } from "@/lib/utils";
 import { useAuth } from "./AuthContext";
+import { CommandPalette } from "./CommandPalette";
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
 
 export function AppShell() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const readyQuery = useQuery({
     queryKey: ["health", "ready"],
@@ -39,6 +55,30 @@ export function AppShell() {
     },
     refetchInterval: 10_000,
   });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "c" &&
+        !isEditableTarget(e.target) &&
+        !paletteOpen &&
+        user?.role !== "viewer"
+      ) {
+        e.preventDefault();
+        setQuickCreateOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [paletteOpen, user?.role]);
 
   const isAdmin = user?.role === "owner" || user?.role === "admin";
   const setup = useSetupStatus();
@@ -81,17 +121,40 @@ export function AppShell() {
           </span>
         </div>
 
-        <div className="p-3">
+        <div className="space-y-2 p-3">
           {user?.role !== "viewer" && (
-            <NavLink
-              to="/tasks/new"
-              onClick={() => setMobileOpen(false)}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                setQuickCreateOpen(true);
+              }}
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
             >
-              <Plus className="h-4 w-4" />
-              New Task
-            </NavLink>
+              <span className="inline-flex items-center gap-2">
+                <Plus className="h-4 w-4" />
+                New Task
+              </span>
+              <kbd className="rounded bg-slate-950/20 px-1.5 py-0.5 font-mono text-[10px]">
+                C
+              </kbd>
+            </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              setPaletteOpen(true);
+            }}
+            className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:text-slate-200"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Command className="h-3.5 w-3.5" />
+              Quick actions...
+            </span>
+            <kbd className="font-mono text-[10px] text-slate-500">⌘K</kbd>
+          </button>
         </div>
 
         <nav className="space-y-0.5 px-2 text-sm" aria-label="Primary navigation">
@@ -137,7 +200,7 @@ export function AppShell() {
             )}
           </NavLink>
 
-          {isAdmin && !setup.isComplete && (
+          {isAdmin && (
             <NavLink
               to="/onboarding"
               onClick={() => setMobileOpen(false)}
@@ -146,7 +209,9 @@ export function AppShell() {
                   "flex items-center justify-between rounded-md px-3 py-2 transition-colors",
                   isActive
                     ? "bg-elevated font-medium text-white"
-                    : "text-emerald-300/90 hover:bg-elevated/50 hover:text-emerald-200",
+                    : setup.isComplete
+                      ? "text-slate-400 hover:bg-elevated/50 hover:text-slate-200"
+                      : "text-emerald-300/90 hover:bg-elevated/50 hover:text-emerald-200",
                 )
               }
             >
@@ -154,9 +219,11 @@ export function AppShell() {
                 <Sparkles className="h-4 w-4" />
                 Setup Guide
               </span>
-              <span className="font-mono text-[11px] text-emerald-400">
-                {setup.completedCount}/3
-              </span>
+              {!setup.isComplete && (
+                <span className="font-mono text-[11px] text-emerald-400">
+                  {setup.completedCount}/3
+                </span>
+              )}
             </NavLink>
           )}
 
@@ -224,14 +291,26 @@ export function AppShell() {
             <Terminal className="h-4 w-4 text-emerald-400" />
             <span className="font-semibold text-white">Zesh</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setMobileOpen((o) => !o)}
-            aria-label="Toggle navigation"
-            className="cursor-pointer rounded-md p-1.5 text-slate-300 hover:bg-elevated"
-          >
-            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {user?.role !== "viewer" && (
+              <button
+                type="button"
+                onClick={() => setQuickCreateOpen(true)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileOpen((o) => !o)}
+              aria-label="Toggle navigation"
+              className="cursor-pointer rounded-md p-1.5 text-slate-300 hover:bg-elevated"
+            >
+              {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </div>
         </header>
 
         {mobileOpen && (
@@ -250,6 +329,16 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
+
+      <QuickCreateTaskModal
+        open={quickCreateOpen}
+        onClose={() => setQuickCreateOpen(false)}
+      />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onOpenNewTask={() => setQuickCreateOpen(true)}
+      />
     </div>
   );
 }

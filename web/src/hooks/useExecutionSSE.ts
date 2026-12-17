@@ -34,6 +34,7 @@ const KNOWN_SSE_EVENTS = [
   "step.started",
   "step.completed",
   "step.failed",
+  "step.cancelled",
   "step.skipped",
   "agent.thought",
   "agent.tool_call",
@@ -42,6 +43,76 @@ const KNOWN_SSE_EVENTS = [
   "agent.failed",
 ] as const;
 
+interface PersistedToolCall {
+  name?: string;
+  arguments?: string;
+  output?: string;
+  is_error?: boolean;
+}
+
+interface PersistedAgentStep {
+  iteration?: number;
+  thought?: string;
+  tool_calls?: PersistedToolCall[];
+}
+
+export function hydrateFeedFromSteps(steps: ExecutionStepDTO[]): AgentFeedItem[] {
+  const agentStep = steps.find((s) => s.step_id === "run_agent");
+  const rawSteps = agentStep?.output?.steps;
+  if (!Array.isArray(rawSteps)) return [];
+
+  const ts = agentStep?.finished_at ?? agentStep?.started_at ?? new Date().toISOString();
+  const items: AgentFeedItem[] = [];
+
+  (rawSteps as PersistedAgentStep[]).forEach((st, idx) => {
+    const iter = st.iteration ?? idx + 1;
+    if (st.thought && st.thought.trim()) {
+      items.push({
+        id: `persisted-thought-${iter}`,
+        type: "agent.thought",
+        timestamp: ts,
+        iteration: iter,
+        thought: st.thought,
+      });
+    }
+    (st.tool_calls ?? []).forEach((tc, tcIdx) => {
+      if (tc.name) {
+        items.push({
+          id: `persisted-call-${iter}-${tcIdx}`,
+          type: "agent.tool_call",
+          timestamp: ts,
+          iteration: iter,
+          tool_name: tc.name,
+          tool_args: tc.arguments,
+        });
+      }
+      if (tc.output !== undefined) {
+        items.push({
+          id: `persisted-res-${iter}-${tcIdx}`,
+          type: "agent.tool_result",
+          timestamp: ts,
+          iteration: iter,
+          tool_name: tc.name,
+          tool_output: tc.output,
+          tool_is_error: Boolean(tc.is_error),
+        });
+      }
+    });
+  });
+
+  const finalAnswer = agentStep?.output?.final_answer;
+  if (typeof finalAnswer === "string" && finalAnswer.trim()) {
+    items.push({
+      id: "persisted-final",
+      type: "agent.completed",
+      timestamp: ts,
+      final_answer: finalAnswer,
+    });
+  }
+
+  return items;
+}
+
 export function applySSEEvent(
   prev: LiveExecutionState,
   ev: SSEEventPayload,
@@ -49,10 +120,15 @@ export function applySSEEvent(
   if (ev.type === "execution.snapshot" && ev.data) {
     const snapExec = (ev.data.execution as ExecutionDTO | undefined) ?? prev.execution;
     const snapSteps = (ev.data.steps as ExecutionStepDTO[] | undefined) ?? prev.steps;
+    const hydrated =
+      prev.feed.length === 0 && snapSteps.length > 0
+        ? hydrateFeedFromSteps(snapSteps)
+        : prev.feed;
     return {
       ...prev,
       execution: snapExec,
       steps: snapSteps,
+      feed: hydrated,
       connected: snapExec ? !isTerminalStatus(snapExec.status) : prev.connected,
       streamError: null,
     };
@@ -84,7 +160,12 @@ export function applySSEEvent(
         finished_at: ev.timestamp,
         result_summary: summary ?? nextExec.result_summary,
         pr_url: summary?.pr_url ?? nextExec.pr_url,
-        error_message: summary?.error ?? (ev.data?.reason as string | undefined) ?? nextExec.error_message,
+        error_message:
+          status === "cancelled"
+            ? undefined
+            : (summary?.error ??
+                (ev.data?.reason as string | undefined) ??
+                nextExec.error_message),
       };
     }
   }
@@ -124,13 +205,50 @@ export function applySSEEvent(
       ];
     }
 
-    if (nextExec && ev.type === "step.started") {
-      nextExec = { ...nextExec, current_step: ev.step_id };
+    if (nextExec) {
+      if (ev.type === "step.started") {
+        nextExec = { ...nextExec, current_step: ev.step_id };
+      }
+      if (
+        ev.step_id === "create_box" &&
+        ev.type === "step.completed" &&
+        typeof ev.data?.sandbox_id === "string"
+      ) {
+        nextExec = { ...nextExec, sandbox_id: ev.data.sandbox_id };
+      }
+      if (
+        ev.step_id === "checkout_code" &&
+        ev.type === "step.completed" &&
+        typeof ev.data?.branch === "string"
+      ) {
+        nextExec = {
+          ...nextExec,
+          result_summary: {
+            ...nextExec.result_summary,
+            branch: ev.data.branch,
+          },
+        };
+      }
     }
   }
 
   if (ev.type.startsWith("agent.")) {
     const d = (ev.data ?? {}) as Record<string, unknown>;
+    const errStr = typeof d.error === "string" ? d.error : undefined;
+    if (
+      ev.type === "agent.failed" &&
+      errStr &&
+      errStr.toLowerCase().includes("context canceled")
+    ) {
+      return {
+        ...prev,
+        execution: nextExec,
+        steps: nextSteps,
+        feed: nextFeed,
+        connected: !isTerminalStatus(nextExec?.status),
+      };
+    }
+
     const item: AgentFeedItem = {
       id: ev.id ?? `${ev.type}-${ev.timestamp}-${prev.feed.length}`,
       type: ev.type,
@@ -143,7 +261,7 @@ export function applySSEEvent(
       tool_output: typeof d.tool_output === "string" ? d.tool_output : undefined,
       tool_is_error: typeof d.tool_is_error === "boolean" ? d.tool_is_error : undefined,
       final_answer: typeof d.final_answer === "string" ? d.final_answer : undefined,
-      error: typeof d.error === "string" ? d.error : undefined,
+      error: errStr,
     };
     if (!nextFeed.some((existing) => existing.id === item.id)) {
       nextFeed = [...nextFeed, item];
@@ -168,7 +286,7 @@ export function useExecutionSSE(
   const [state, setState] = useState<LiveExecutionState>({
     execution: initialExecution,
     steps: initialSteps,
-    feed: [],
+    feed: hydrateFeedFromSteps(initialSteps),
     connected: false,
     streamError: null,
   });
@@ -176,17 +294,39 @@ export function useExecutionSSE(
   const onTerminalRef = useRef(onTerminal);
   onTerminalRef.current = onTerminal;
 
+  // Reset all live state immediately when switching to a different execution (e.g. Retry).
   useEffect(() => {
+    setState({
+      execution: null,
+      steps: [],
+      feed: [],
+      connected: false,
+      streamError: null,
+    });
+  }, [executionId]);
+
+  useEffect(() => {
+    if (!initialExecution || (executionId && initialExecution.id !== executionId)) {
+      return;
+    }
     setState((prev) => ({
       ...prev,
-      execution: initialExecution ?? prev.execution,
+      execution: initialExecution,
       steps: initialSteps.length > 0 ? initialSteps : prev.steps,
+      feed:
+        prev.feed.length === 0 && initialSteps.length > 0
+          ? hydrateFeedFromSteps(initialSteps)
+          : prev.feed,
     }));
-  }, [initialExecution, initialSteps]);
+  }, [executionId, initialExecution, initialSteps]);
 
   useEffect(() => {
     if (!executionId) return;
-    if (initialExecution && isTerminalStatus(initialExecution.status)) {
+    if (
+      initialExecution &&
+      initialExecution.id === executionId &&
+      isTerminalStatus(initialExecution.status)
+    ) {
       setState((prev) => ({ ...prev, connected: false }));
       return;
     }
@@ -202,6 +342,9 @@ export function useExecutionSSE(
     const handleEvent = (raw: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(raw.data) as SSEEventPayload;
+        if (parsed.execution_id && parsed.execution_id !== executionId) {
+          return;
+        }
         setState((prev) => applySSEEvent(prev, parsed));
         if (
           parsed.type === "execution.completed" ||
@@ -237,7 +380,7 @@ export function useExecutionSSE(
     return () => {
       source.close();
     };
-  }, [executionId, initialExecution?.status]);
+  }, [executionId, initialExecution?.id, initialExecution?.status]);
 
   return state;
 }

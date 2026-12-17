@@ -8,10 +8,15 @@ import type {
   DevLoginPayload,
   ExecutionDTO,
   ExecutionStepDTO,
+  GitHubManifestConfigDTO,
   InstanceSettingsDTO,
   TaskDTO,
   UserDTO,
   UserRole,
+  VCSBranchDTO,
+  VCSConnectionStatusDTO,
+  VCSIssueDTO,
+  VCSRepositoryDTO,
 } from "./types";
 
 export const authApi = {
@@ -107,4 +112,33 @@ export const adminApi = {
 
 export const healthApi = {
   ready: () => apiRequest<{ status: string }>("/ready"),
+};
+
+export const vcsApi = {
+  status: () => apiRequest<VCSConnectionStatusDTO>("/api/v1/vcs/status"),
+  repositories: (q?: string) => {
+    const params = q ? `?q=${encodeURIComponent(q)}` : "";
+    return apiRequest<{ connected: boolean; repositories: VCSRepositoryDTO[] }>(
+      `/api/v1/vcs/repositories${params}`,
+    );
+  },
+  branches: (repoFullName: string) => {
+    const [owner, repo] = repoFullName.split("/");
+    return apiRequest<{ branches: VCSBranchDTO[] }>(
+      `/api/v1/vcs/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,
+    );
+  },
+  issues: (repoFullName: string, q?: string) => {
+    const [owner, repo] = repoFullName.split("/");
+    const params = q ? `?q=${encodeURIComponent(q)}` : "";
+    return apiRequest<{ issues: VCSIssueDTO[] }>(
+      `/api/v1/vcs/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues${params}`,
+    );
+  },
+  manifestConfig: (org?: string) => {
+    const params = org ? `?org=${encodeURIComponent(org)}` : "";
+    return apiRequest<GitHubManifestConfigDTO>(
+      `/api/v1/vcs/github/manifest-config${params}`,
+    );
+  },
 };

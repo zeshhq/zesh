@@ -43,6 +43,8 @@ type taskDTO struct {
 type executionDTO struct {
 	ID            uuid.UUID       `json:"id"`
 	TaskID        uuid.UUID       `json:"task_id"`
+	TaskTitle     *string         `json:"task_title,omitempty"`
+	RepoFullName  *string         `json:"repo_full_name,omitempty"`
 	WorkflowID    string          `json:"workflow_id"`
 	Status        string          `json:"status"`
 	CurrentStep   *string         `json:"current_step,omitempty"`
